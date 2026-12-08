@@ -103,9 +103,7 @@
         <option value="snow">Snow</option>
       </select>
     </label>
-    <label><input id="tOutline" type="checkbox" checked> Ink outlines</label>
-    <label><input id="tHalftone" type="checkbox" checked> Halftone dots</label>
-    <label><input id="tWeather" type="checkbox" checked> Weather effects</label>
+    <label><input id="tEffects" type="checkbox" checked> Water and wind motion</label>
     <label>Resolution
       <select id="res">
         <option value="1">1×</option>
@@ -122,6 +120,9 @@
     </label>
     <button id="tryFile" class="btn small">Test photo picker</button>
   </details>
+
+  <div id="toast" hidden></div>
+  <div id="shot" hidden><canvas id="shotCanvas" width="512" height="512"></canvas><p>Saved for your room wall</p></div>
 
   <pre id="errors" hidden></pre>
 

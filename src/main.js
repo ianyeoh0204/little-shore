@@ -1,14 +1,9 @@
-// Phase 0 look-and-feel test: wires the island, sky, water, weather, sound, camera and the test panel together.
+// Phase 1 test: the painted outside scene with live water, wind, light, weather, sound and the camera.
 import * as THREE from 'three';
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { lighting, outlineUniforms, setOutlines } from './toon.js';
-import { buildWorld } from './world.js';
-import { createWater } from './water.js';
-import { createSky, skyShared } from './sky.js';
-import { createWeather } from './weather.js';
+import { createPaintedScene } from './scene.js';
+import { lookFor } from './time.js';
 import { Ambience } from './audio.js';
 import { startCamera, stopCamera, grabFrame, fileToCanvas } from './capture.js';
-import { comicFilter, samplePhoto } from './comic-filter.js';
 
 const $ = (id) => document.getElementById(id);
 const report = window.__report || console.error;
@@ -16,69 +11,37 @@ const report = window.__report || console.error;
 const settings = {
   dprCap: 1.5,
   fpsCap: 30,
-  outlines: true,
-  halftone: true,
-  weatherFx: true,
   live: true,
   hour: new Date().getHours() + new Date().getMinutes() / 60,
   weather: 'clear',
 };
-const status = { camera: 'not tried yet', fps: 0, calls: 0, sky: { altDeg: 0, phase: '' } };
+const status = { camera: 'not tried yet', fps: 0, look: { altDeg: 0, phase: '' } };
 
-// --- Renderer, scene, camera ---
+function loadImage(src) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error(`Could not load ${src}`));
+    img.src = src;
+  });
+}
+
 const canvas = $('scene');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'low-power' });
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'low-power' });
 renderer.outputColorSpace = THREE.SRGBColorSpace;
-const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(32, 1, 0.1, 500);
-
-const controls = new OrbitControls(camera, canvas);
-controls.target.set(0, 1.0, 0);
-controls.enableDamping = true;
-controls.dampingFactor = 0.08;
-controls.enablePan = false;
-controls.rotateSpeed = 0.6;
-controls.minPolarAngle = 0.6;
-controls.maxPolarAngle = 1.3;
-controls.minAzimuthAngle = -0.35;
-controls.maxAzimuthAngle = 1.55;
-controls.minDistance = 11;
-controls.maxDistance = 40;
-
-const sky = createSky(scene);
-const water = createWater(scene);
-const world = buildWorld(scene, { photoTint: skyShared.photoTint });
-const weather = createWeather(scene);
 const ambience = new Ambience();
 
+const t0 = performance.now();
+const painting = await loadImage('assets/outside.jpg');
+const scene = createPaintedScene(renderer, painting);
+const loadMs = Math.round(performance.now() - t0);
+
 // --- Sizing ---
-let cameraPlaced = false;
 function resize() {
   const w = window.innerWidth, h = window.innerHeight;
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, settings.dprCap));
   renderer.setSize(w, h, false);
-  const aspect = w / h;
-  camera.aspect = aspect;
-  camera.fov = aspect < 1 ? 48 : 32; // phones are tall: widen the view
-  camera.updateProjectionMatrix();
-  const pr = renderer.getPixelRatio();
-  outlineUniforms.uResolution.value.set(w * pr, h * pr);
-  outlineUniforms.uWidth.value = 1.5 * pr;
-  lighting.uDotScale.value = 4.5 * pr;
-
-  // Step back just enough for the whole island to fit, both across and up-down.
-  const vf = THREE.MathUtils.degToRad(camera.fov);
-  const hf = 2 * Math.atan(Math.tan(vf / 2) * aspect);
-  const dist = Math.max(19, 6.4 / Math.tan(hf / 2), 5.5 / Math.tan(vf / 2));
-  if (!cameraPlaced) {
-    const s = new THREE.Spherical(dist, 1.16, 0.62);
-    camera.position.setFromSpherical(s).add(controls.target);
-    cameraPlaced = true;
-  } else {
-    const off = camera.position.clone().sub(controls.target).setLength(dist);
-    camera.position.copy(controls.target).add(off);
-  }
-  controls.update();
+  scene.resize(w, h, renderer.getPixelRatio());
 }
 window.addEventListener('resize', resize);
 resize();
@@ -91,28 +54,39 @@ function currentDate() {
   return d;
 }
 const fmtTime = (d) => d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-const WEATHER_LABEL = { clear: 'Clear', cloudy: 'Cloudy', rain: 'Rain', snow: 'Snow' };
+const LABEL = { clear: 'Clear', cloudy: 'Cloudy', rain: 'Rain', snow: 'Snow' };
 
-function refreshSky() {
+function refreshLook() {
   const d = currentDate();
-  status.sky = sky.update(d, settings.weather);
-  world.setWeather(settings.weather);
-  weather.setType(settings.weather);
+  const L = lookFor(d, settings.weather);
+  status.look = L;
+  const U = scene.uniforms;
+  U.uGrade.value.set(...L.grade);
+  U.uLift.value.set(...L.lift);
+  U.uSat.value = L.sat;
+  U.uNight.value = L.night;
+  U.uCloud.value = L.cloud;
+  U.uRain.value = L.rain;
+  U.uSnow.value = L.snow;
+  U.uWind.value = L.wind;
   ambience.setWeather(settings.weather);
-  $('clock').textContent = `${fmtTime(d)} · ${WEATHER_LABEL[settings.weather]}`;
+  $('clock').textContent = `${fmtTime(d)} · ${LABEL[settings.weather]}`;
   if (settings.live) {
     settings.hour = d.getHours() + d.getMinutes() / 60;
     $('hour').value = settings.hour;
   }
   $('hourOut').textContent = fmtTime(d);
 }
-refreshSky();
-setInterval(() => settings.live && refreshSky(), 15000);
+refreshLook();
+setInterval(() => settings.live && refreshLook(), 15000);
 
-// --- Photos ---
-world.addPhoto(samplePhoto(), { instant: true });
-function addPhoto(sourceCanvas) {
-  world.addPhoto(comicFilter(sourceCanvas));
+// --- Toast ---
+let toastTimer;
+function toast(msg) {
+  $('toast').textContent = msg;
+  $('toast').hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => ($('toast').hidden = true), 2600);
 }
 
 // --- Intro and sound ---
@@ -125,6 +99,35 @@ $('mute').addEventListener('click', () => {
   $('mute').classList.toggle('off', ambience.muted);
 });
 
+// --- Drag to look around, tap the door ---
+const parallax = { x: 0, y: 0, tx: 0, ty: 0 };
+let drag = null;
+canvas.addEventListener('pointerdown', (e) => {
+  drag = { x: e.clientX, y: e.clientY, startX: e.clientX, startY: e.clientY, pan: scene.pan, moved: 0 };
+  canvas.setPointerCapture(e.pointerId);
+});
+canvas.addEventListener('pointermove', (e) => {
+  if (!drag) return;
+  const w = window.innerWidth, h = window.innerHeight;
+  const dx = e.clientX - drag.startX, dy = e.clientY - drag.startY;
+  drag.moved = Math.max(drag.moved, Math.hypot(dx, dy));
+  scene.setPan(drag.pan - (dx / w) * scene.uniforms.uScale.value.x);
+  parallax.tx = Math.max(-1, Math.min(1, dx / (w * 0.4)));
+  parallax.ty = Math.max(-1, Math.min(1, -dy / (h * 0.4)));
+});
+const endDrag = (e) => {
+  if (!drag) return;
+  if (drag.moved < 8) {
+    const p = scene.toImage(e.clientX, e.clientY, window.innerWidth, window.innerHeight);
+    if (scene.isDoor(p)) toast('Your room is through this door. Coming in the next step.');
+  }
+  drag = null;
+  parallax.tx = 0;
+  parallax.ty = 0;
+};
+canvas.addEventListener('pointerup', endDrag);
+canvas.addEventListener('pointercancel', endDrag);
+
 // --- Prompt ---
 const PROMPTS = ['Something you drank today', 'The sky right now', 'Anything in front of you', 'Something small', 'Something warm', 'Some light'];
 let promptIdx = 0;
@@ -133,11 +136,17 @@ $('prompt').addEventListener('click', () => {
   $('prompt').textContent = PROMPTS[promptIdx];
 });
 
-// --- Camera ---
+// --- Camera test: the photo wall lives inside the room, which comes next ---
 const video = $('video');
 function closeCapture() {
   stopCamera(video);
   $('captureView').hidden = true;
+}
+function showShot(src) {
+  const c = $('shotCanvas'), g = c.getContext('2d');
+  g.drawImage(src, 0, 0, c.width, c.height);
+  $('shot').hidden = false;
+  setTimeout(() => ($('shot').hidden = true), 2800);
 }
 $('snap').addEventListener('click', async () => {
   $('captureView').hidden = false;
@@ -156,7 +165,7 @@ $('shutter').addEventListener('click', () => {
   if (!video.videoWidth) return;
   const frame = grabFrame(video);
   closeCapture();
-  addPhoto(frame);
+  showShot(frame);
   status.camera = 'live camera: photo taken ✓';
 });
 $('capCancel').addEventListener('click', () => {
@@ -173,7 +182,7 @@ $('fileFallback').addEventListener('change', async (e) => {
   try {
     const c = await fileToCanvas(f);
     closeCapture();
-    addPhoto(c);
+    showShot(c);
     status.camera = 'photo picker: photo added ✓';
   } catch (err) {
     report(err.message);
@@ -185,13 +194,11 @@ $('hour').addEventListener('input', (e) => {
   settings.hour = parseFloat(e.target.value);
   settings.live = false;
   $('live').checked = false;
-  refreshSky();
+  refreshLook();
 });
-$('live').addEventListener('change', (e) => { settings.live = e.target.checked; refreshSky(); });
-$('weather').addEventListener('change', (e) => { settings.weather = e.target.value; refreshSky(); });
-$('tOutline').addEventListener('change', (e) => setOutlines(e.target.checked));
-$('tHalftone').addEventListener('change', (e) => (lighting.uHalftone.value = e.target.checked ? 1 : 0));
-$('tWeather').addEventListener('change', (e) => weather.setEnabled(e.target.checked));
+$('live').addEventListener('change', (e) => { settings.live = e.target.checked; refreshLook(); });
+$('weather').addEventListener('change', (e) => { settings.weather = e.target.value; refreshLook(); });
+$('tEffects').addEventListener('change', (e) => (scene.uniforms.uEffects.value = e.target.checked ? 1 : 0));
 $('res').addEventListener('change', (e) => { settings.dprCap = parseFloat(e.target.value); resize(); });
 $('fps').addEventListener('change', (e) => (settings.fpsCap = parseInt(e.target.value, 10)));
 
@@ -201,11 +208,10 @@ function updateReadout() {
   $('readout').textContent = [
     `fps ${status.fps} (cap ${settings.fpsCap})`,
     `res ${pr.toFixed(2)}× · ${canvas.width}×${canvas.height}`,
-    `draw calls ${status.calls}`,
+    `painting loaded in ${loadMs} ms`,
     `home screen app: ${standalone() ? 'yes' : 'no'}`,
     `camera: ${status.camera}`,
-    `sun ${status.sky.altDeg.toFixed(1)}° · ${status.sky.phase}`,
-    `${renderer.capabilities.isWebGL2 ? 'WebGL2' : 'WebGL1'}`,
+    `sun ${status.look.altDeg.toFixed(1)}° · ${status.look.phase}`,
   ].join('\n');
 }
 
@@ -228,18 +234,18 @@ renderer.setAnimationLoop(() => {
     fpsTimer = 0;
     updateReadout();
   }
-  const minStep = 1 / settings.fpsCap;
-  if (acc < minStep * 0.95) return;
+  if (acc < (1 / settings.fpsCap) * 0.95) return;
   const step = Math.min(acc, 0.1);
   acc = 0;
   elapsed += step;
 
-  controls.update();
-  water.uniforms.uTime.value = elapsed;
-  world.update(step, elapsed, settings.weather === 'rain' || settings.weather === 'snow');
-  weather.update(step);
-  renderer.render(scene, camera);
-  status.calls = renderer.info.render.calls;
+  // Gentle idle drift, plus a soft spring back after dragging.
+  const idleX = Math.sin(elapsed * 0.15) * 0.25, idleY = Math.sin(elapsed * 0.11 + 1) * 0.2;
+  parallax.x += ((drag ? parallax.tx : idleX) - parallax.x) * Math.min(1, step * 4);
+  parallax.y += ((drag ? parallax.ty : idleY) - parallax.y) * Math.min(1, step * 4);
+  scene.uniforms.uParallax.value.set(parallax.x, parallax.y);
+  scene.uniforms.uTime.value = elapsed;
+  scene.render();
   frames++;
 });
 
