@@ -63,9 +63,12 @@
 
   <div id="topbar">
     <span id="clock" class="chip">—</span>
+    <span class="top-right">
+    <button id="goOut" class="chip" hidden>Go outside</button>
     <button id="mute" class="chip icon" aria-label="Sound on or off">
       <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor"/><path id="waves" d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
     </button>
+    </span>
   </div>
 
   <div id="bottom">
@@ -119,10 +122,10 @@
       </select>
     </label>
     <button id="tryFile" class="btn small">Test photo picker</button>
+    <button id="clearPhotos" class="btn small">Clear my test photos</button>
   </details>
 
   <div id="toast" hidden></div>
-  <div id="shot" hidden><canvas id="shotCanvas" width="512" height="512"></canvas><p>Saved for your room wall</p></div>
 
   <pre id="errors" hidden></pre>
 

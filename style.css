@@ -98,6 +98,9 @@ html, body {
   pointer-events: none;
 }
 #topbar > * { pointer-events: auto; }
+.top-right { display: flex; gap: 10px; align-items: center; }
+#goOut[hidden] { display: none; }
+#goOut { cursor: pointer; }
 
 #bottom {
   position: fixed;
@@ -195,20 +198,7 @@ html, body {
   font-size: 19px;
   text-align: center;
 }
-#toast[hidden], #shot[hidden] { display: none; }
-
-#shot {
-  position: fixed;
-  left: 50%; top: 50%;
-  transform: translate(-50%, -50%) rotate(-3deg);
-  z-index: 25;
-  background: #fffdf6;
-  padding: 12px 12px 6px;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, .35);
-  text-align: center;
-}
-#shot canvas { width: min(60vw, 260px); height: auto; display: block; }
-#shot p { margin: 6px 0 0; font-size: 18px; }
+#toast[hidden] { display: none; }
 
 #errors {
   position: fixed;

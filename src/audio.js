@@ -18,7 +18,9 @@ export class Ambience {
 
     this.master = ctx.createGain();
     this.master.gain.value = 0;
-    this.master.connect(ctx.destination);
+    // Indoors the sea and rain sound muffled, as if through the walls.
+    this.muffle = this._filter('lowpass', this.indoor ? 900 : 18000, 0.5);
+    this.master.connect(this.muffle).connect(ctx.destination);
     this.master.gain.setTargetAtTime(this.muted ? 0 : this.level, ctx.currentTime, 1.2);
 
     const brown = this._noise('brown');
@@ -101,6 +103,11 @@ export class Ambience {
     const t = this.ctx.currentTime;
     this.rainGain.gain.setTargetAtTime(type === 'rain' ? 0.28 : 0, t, 1.5);
     this.windGain.gain.setTargetAtTime(type === 'snow' ? 0.3 : type === 'cloudy' ? 0.12 : type === 'rain' ? 0.1 : 0.04, t, 2);
+  }
+
+  setIndoor(on) {
+    this.indoor = on;
+    if (this.ctx) this.muffle.frequency.setTargetAtTime(on ? 900 : 18000, this.ctx.currentTime, 0.4);
   }
 
   setMuted(m) {
