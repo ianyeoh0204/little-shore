@@ -191,15 +191,17 @@ html, body {
   transform: translateX(-50%);
   z-index: 6;
   max-width: calc(100vw - 32px);
-  padding: 6px 16px;
+  padding: 6px 18px;
   border-radius: 999px;
-  background: rgba(29, 27, 43, .55);
-  color: #fff;
-  font-size: 19px;
+  background: rgba(255, 248, 236, .62);
+  color: rgba(58, 44, 36, .9);
+  font-size: 17px;
   text-align: center;
   pointer-events: none;
   opacity: 0;
-  transition: opacity .8s ease;
+  transition: opacity 1.4s ease;
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
 }
 #hint.show { opacity: 1; }
 #hint[hidden] { display: none; }

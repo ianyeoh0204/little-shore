@@ -4,25 +4,37 @@
 const PRESETS = {
   high: {
     shadowMapSize: 4096,
-    shadowExtent: 26,      // half-size of the sun shadow box around the player (m)
+    shadowExtent: 17,      // half-size of the sun shadow box around the player (m)
     pixelRatioCap: 2,
     waterRings: 260,
     waterSegments: 320,
     waterDetail: 1,        // normal-map octaves / sparkle detail (0..1)
-    lampShadow: true,
+    lampShadow: false,     // point-light shadows are sampled by every lit pixel (~7 ms at 2560×1600); GTAO grounds things instead
+    areaLight: true,       // one area light at the big window
     terrainSegments: 400,
     envSize: 256,
+    msaa: 2,               // samples on the HDR scene target (4× at 2× DPR hits a memory-bandwidth cliff on M1)
+    ao: true,              // ground-truth ambient occlusion from the scene depth
+    aoScale: 0.5,          // AO resolution relative to the drawing buffer
+    bloom: true,           // soft bloom on the brightest highlights only
+    fxaa: false,           // MSAA covers edges on High
   },
   low: {
     shadowMapSize: 1024,
-    shadowExtent: 20,
+    shadowExtent: 15,
     pixelRatioCap: 1,
     waterRings: 140,
     waterSegments: 160,
     waterDetail: 0.5,
     lampShadow: false,
+    areaLight: false,
     terrainSegments: 240,
     envSize: 128,
+    msaa: 0,
+    ao: false,
+    aoScale: 0.5,
+    bloom: false,
+    fxaa: true,
   },
 };
 

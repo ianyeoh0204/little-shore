@@ -35,7 +35,8 @@ function fbm(x, y, oct = 4) {
 
 // Wooden boards. One texture tile = `tile` metres; boards run along u (horizontal).
 // tone: [r,g,b] 0..255 base; weather: 0..1 greying; boards: count per tile.
-export function woodTexture({ key = 'wood', boards = 6, tone = [150, 110, 72], weather = 0.3, seed = 1, size = 512, gap = 0.012 } = {}) {
+// vary: 0..1 board-to-board tone variation (whitewashed boards want little).
+export function woodTexture({ key = 'wood', boards = 6, tone = [150, 110, 72], weather = 0.3, seed = 1, size = 512, gap = 0.012, vary = 1 } = {}) {
   return cached(key, () => {
     const c = makeCanvas(size, size);
     const g = c.getContext('2d');
@@ -45,8 +46,8 @@ export function woodTexture({ key = 'wood', boards = 6, tone = [150, 110, 72], w
     const bh = size / boards;
     const boardTone = [], joints = [];
     for (let b = 0; b < boards; b++) {
-      const k = 0.8 + rand() * 0.34;
-      const warm = (rand() - 0.5) * 0.12;
+      const k = 1 + (rand() - 0.5) * 0.34 * vary - 0.03;
+      const warm = (rand() - 0.5) * 0.12 * vary;
       boardTone.push([k * (1 + warm), k, k * (1 - warm)]);
       joints.push(rand() < 0.35 ? [rand() * size] : []);
     }
@@ -61,7 +62,7 @@ export function woodTexture({ key = 'wood', boards = 6, tone = [150, 110, 72], w
         const grain = Math.sin((v * 7 + warp * 1.6 + b * 0.37) * Math.PI * 2);
         const fibre = sn(u * 90 + b * 11, v * 26) * 0.5 + sn(u * 30, v * 60 + b) * 0.5;
         const blotch = fbm(u * 2.5 + b, v * 0.8 - b, 2);
-        let k = 0.9 + 0.045 * grain + 0.035 * fibre + 0.09 * blotch;
+        let k = 0.9 + (0.045 * grain + 0.035 * fibre + 0.09 * blotch) * (0.4 + 0.6 * vary);
         // occasional knot
         const kn = sn(u * 6 + b * 5.1, v * 1.8 + b);
         if (kn > 0.86) k *= 0.72 + (1 - kn) * 2;
@@ -154,7 +155,7 @@ export function quiltTexture() {
     const c = makeCanvas(S, S);
     const g = c.getContext('2d');
     const rand = mulberry32(21);
-    const palette = ['#d9634c', '#e8a64a', '#f2d7a0', '#5f8fb0', '#7fb7a6', '#b9475a', '#efe3c8', '#8a6db1', '#d98c6f', '#4f7a5a', '#f0c3a8', '#386b8f'];
+    const palette = ['#ef6f5a', '#3fb8b0', '#f2b04a', '#f8ecd2', '#6cc3e0', '#f29a8a', '#8cc49a', '#f7d877', '#2a9aa0', '#f6b894', '#e85d6f', '#fbe3b0'];
     const pick = () => palette[Math.floor(rand() * palette.length)];
     for (let j = 0; j < n; j++) {
       for (let i = 0; i < n; i++) {
@@ -218,7 +219,7 @@ export function rugTexture() {
     const g = c.getContext('2d');
     const img = g.createImageData(S, S);
     const d = img.data;
-    const cols = [[178, 74, 58], [222, 170, 92], [104, 140, 150], [236, 222, 190], [140, 92, 120], [96, 128, 84], [214, 120, 80]];
+    const cols = [[226, 104, 82], [240, 184, 96], [72, 176, 172], [246, 232, 200], [242, 150, 130], [140, 190, 146], [248, 210, 120]];
     const ringW = 0.065; // in normalised radius
     for (let y = 0; y < S; y++) {
       for (let x = 0; x < S; x++) {
@@ -264,7 +265,7 @@ export function frondTexture() {
         const green = 0.75 + rand() * 0.35;
         const yel = rand() < 0.12 ? 1 : 0;
         const tipY = t > 0.75 ? (t - 0.75) * 2.2 : 0;
-        g.fillStyle = yel ? `rgb(${160 * green | 0},${158 * green | 0},${70 * green | 0})` : `rgb(${(80 + 60 * tipY) * green | 0},${(132 + 10 * tipY) * green | 0},${44 * green | 0})`;
+        g.fillStyle = yel ? `rgb(${160 * green | 0},${158 * green | 0},${70 * green | 0})` : `rgb(${(104 + 60 * tipY) * green | 0},${(156 + 10 * tipY) * green | 0},${58 * green | 0})`;
         g.beginPath();
         g.moveTo(cx, y - 3);
         g.quadraticCurveTo((cx + ex) / 2 + side * 4, (y + ey) / 2 - 6, ex, ey);
@@ -375,6 +376,51 @@ export function leafClusterTexture(key = 'leaves', base = [62, 118, 44]) {
       g.beginPath(); g.moveTo(0, 0); g.lineTo(0, L); g.stroke();
       g.restore();
     }
+    return finish(c, { repeat: false });
+  });
+}
+
+// Striped cotton (cushions, blanket, seat pad). cols: list of [r,g,b]; stripes run along u.
+export function stripeTexture(key, cols, stripes = 8, weave = 0.08) {
+  return cached(key, () => {
+    const S = 256;
+    const c = makeCanvas(S, S);
+    const g = c.getContext('2d');
+    const img = g.createImageData(S, S);
+    const d = img.data;
+    for (let y = 0; y < S; y++) {
+      const col = cols[Math.floor((y / S) * stripes) % cols.length];
+      for (let x = 0; x < S; x++) {
+        const w = ((x >> 1) + (y >> 1)) % 2 ? 1 : -1;
+        const k = 1 + w * weave * 0.5 + (Math.random() - 0.5) * weave + sn(x / 30, y / 30) * 0.03;
+        const i = (y * S + x) * 4;
+        d[i] = col[0] * k; d[i + 1] = col[1] * k; d[i + 2] = col[2] * k; d[i + 3] = 255;
+      }
+    }
+    g.putImageData(img, 0, 0);
+    return finish(c);
+  });
+}
+
+// A small painted seascape for picture frames.
+export function pictureTexture(key = 'picture', seed = 1) {
+  return cached(key, () => {
+    const W = 256, H = 192;
+    const c = makeCanvas(W, H);
+    const g = c.getContext('2d');
+    const rand = mulberry32(seed);
+    let grd = g.createLinearGradient(0, 0, 0, H * 0.55);
+    grd.addColorStop(0, '#7ec8ec'); grd.addColorStop(1, '#f6e6c4');
+    g.fillStyle = grd; g.fillRect(0, 0, W, H * 0.55);
+    grd = g.createLinearGradient(0, H * 0.55, 0, H);
+    grd.addColorStop(0, '#2fa8b8'); grd.addColorStop(0.6, '#62d0c4'); grd.addColorStop(1, '#f3dcae');
+    g.fillStyle = grd; g.fillRect(0, H * 0.55, W, H * 0.45);
+    g.fillStyle = 'rgba(255,255,255,0.85)';
+    for (let i = 0; i < 4; i++) { const x = rand() * W, y = rand() * H * 0.3; g.beginPath(); g.ellipse(x, y + 12, 26 + rand() * 20, 8, 0, 0, Math.PI * 2); g.fill(); }
+    g.fillStyle = '#5b8a54';
+    g.beginPath(); g.moveTo(W * 0.62, H * 0.56); g.quadraticCurveTo(W * 0.75, H * 0.3, W * 0.9, H * 0.56); g.fill();
+    g.strokeStyle = 'rgba(255,255,255,0.6)'; g.lineWidth = 2;
+    for (let i = 0; i < 6; i++) { const y = H * (0.62 + rand() * 0.25); g.beginPath(); g.moveTo(rand() * W, y); g.lineTo(rand() * W, y); g.stroke(); }
     return finish(c, { repeat: false });
   });
 }

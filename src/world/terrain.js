@@ -10,18 +10,20 @@ import { QUALITY } from './quality.js';
 
 const sA = makeSimplex2(11), sB = makeSimplex2(23), sC = makeSimplex2(37), sD = makeSimplex2(41);
 
-export const TERRAIN_EXTENT = 240; // half-size of the meshed/baked square (m)
+export const TERRAIN_EXTENT = 170; // half-size of the meshed/baked square (m)
 
 const angDiff = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
 const gauss = (d, w) => Math.exp(-(d / w) * (d / w));
 
-// Coastline radius as a function of angle (atan2(z, x)); a sandy point reaches south-west.
+// Coastline radius as a function of angle (atan2(z, x)). A small island (~35 × 31 m above the waterline): a beach in front
+// of the hut (south) and a sandy spit to the east; greenery behind (north); rocks on the west.
 export function coastRadius(theta) {
   const c = Math.cos(theta), s = Math.sin(theta);
-  let R = 36.5;
-  R += 11 * gauss(angDiff(theta, 1.98), 0.4);   // south-west sandy point (start view)
-  R += 4 * gauss(angDiff(theta, -0.7), 0.5);    // north-east shoulder
-  R += 2.6 * sA(c * 1.2 + 5, s * 1.2 + 5) + 1.1 * sA(c * 3.1 + 1, s * 3.1 + 1);
+  let R = 15.2;
+  R += 1.0 * gauss(angDiff(theta, Math.PI / 2), 0.7);   // south beach in front of the hut
+  R += 4.5 * gauss(angDiff(theta, 0.25), 0.45);         // east sandy spit
+  R -= 1.5 * gauss(angDiff(theta, -Math.PI / 2), 0.8);  // the back (north) is a little closer
+  R += 1.2 * sA(c * 1.2 + 5, s * 1.2 + 5) + 0.6 * sA(c * 3.1 + 1, s * 3.1 + 1);
   return R;
 }
 
@@ -41,36 +43,35 @@ function sample(x, z) {
   const d = coastDist(x, z);
   let h, reef = 0, rock = 0, grass = 0;
   if (d >= 0) {
-    h = 1.7 * (1 - Math.exp(-d / 7.5));
-    // gentle dunes / interior undulation
-    const inland = smoothstep(9, 20, d);
-    h += inland * (0.55 * fbm2(sB, x * 0.04, z * 0.04, 4) + 0.25);
-    // the hill (north-west of centre) and a smaller knoll (north-east)
-    h += 9.5 * gauss(Math.hypot(x + 9, z + 5), 14) * (0.85 + 0.3 * fbm2(sC, x * 0.05, z * 0.05, 3));
-    h += 4.0 * gauss(Math.hypot(x - 9, z + 13), 8);
-    // exposed rock outcrops on the hill
-    const rn = fbm2(sD, x * 0.09, z * 0.09, 4);
-    rock = smoothstep(0.12, 0.42, rn) * smoothstep(3.2, 6.5, h);
-    h += rock * 0.9 * (0.6 + rn);
+    h = 1.55 * (1 - Math.exp(-d / 5.5));
+    // gentle undulation inland
+    const inland = smoothstep(5, 11, d);
+    h += inland * (0.25 * fbm2(sB, x * 0.06, z * 0.06, 4) + 0.15);
+    // a low green rise behind the hut
+    h += 2.3 * gauss(Math.hypot(x + 1.5, z + 10.5), 6.0) * (0.85 + 0.3 * fbm2(sC, x * 0.08, z * 0.08, 3));
+    // a few rocky bits on the rise
+    const rn = fbm2(sD, x * 0.12, z * 0.12, 4);
+    rock = smoothstep(0.2, 0.45, rn) * smoothstep(2.6, 3.4, h);
+    h += rock * 0.5 * (0.6 + rn);
     grass = 0.25 * fbm2(sA, x * 0.11 + 9, z * 0.11, 3);
   } else {
     const o = -d;
-    h = -(1.0 * (1 - Math.exp(-o / 7)) + 0.028 * o);
-    const reefEdge = 70 + 9 * sB(x * 0.012 + 3, z * 0.012);
+    h = -(1.0 * (1 - Math.exp(-o / 6)) + 0.03 * o);
+    const reefEdge = 46 + 7 * sB(x * 0.015 + 3, z * 0.015);
     h -= 30 * smoothstep(reefEdge, reefEdge + 24, o);
     // dark coral / rock patches in the lagoon
     const pn = fbm2(sC, x * 0.055 + 31, z * 0.055 - 7, 4);
-    reef = smoothstep(0.18, 0.4, pn) * smoothstep(5, 13, o) * (1 - smoothstep(reefEdge - 6, reefEdge + 4, o));
+    reef = smoothstep(0.18, 0.4, pn) * smoothstep(4, 10, o) * (1 - smoothstep(reefEdge - 6, reefEdge + 4, o));
     h += reef * (0.35 + 0.25 * sD(x * 0.4, z * 0.4));
     // sand ripples (small)
     h += 0.04 * sA(x * 0.7, z * 0.5) * smoothstep(1, 6, o);
   }
   // small-scale bumps everywhere
-  h += 0.06 * sB(x * 0.35, z * 0.35);
+  h += 0.025 * sB(x * 0.35, z * 0.35);
   // flatten the hut pad (incl. porch and steps), sand underneath
-  const hx0 = HUT.x - HUT.w / 2 - 1.2, hx1 = HUT.x + HUT.w / 2 + 1.2;
-  const hz0 = HUT.z - HUT.d / 2 - 1.2, hz1 = HUT.z + HUT.d / 2 + HUT.porchDepth + 1.6;
-  const w = 1 - smoothstep(0, 3.5, rectDist(x, z, hx0, hx1, hz0, hz1));
+  const hx0 = HUT.x - HUT.w / 2 - 1.0, hx1 = HUT.x + HUT.w / 2 + 1.0;
+  const hz0 = HUT.z - HUT.d / 2 - 1.0, hz1 = HUT.z + HUT.d / 2 + HUT.porchDepth + 1.4;
+  const w = 1 - smoothstep(0, 2.5, rectDist(x, z, hx0, hx1, hz0, hz1));
   h = lerp(h, HUT.ground, w);
   rock *= 1 - w;
   grass -= w * 0.6;
@@ -199,12 +200,12 @@ float n1 = lsFbm(wp.xz * 0.07);
 float n2 = lsNoise(wp.xz * 0.8);
 float n3 = lsNoise(wp.xz * 6.5);
 float n4 = lsNoise(wp.xz * 23.0);
-vec3 drySand = vec3(0.74, 0.62, 0.45) * (0.86 + 0.14 * n2 + 0.08 * n3 + 0.1 * n4);
+vec3 drySand = vec3(0.84, 0.72, 0.54) * (0.86 + 0.14 * n2 + 0.08 * n3 + 0.1 * n4);
 drySand *= 0.96 + 0.04 * sin(dot(wp.xz, vec2(2.3, 5.1)) + n1 * 9.0);
 vec3 wetSand = vec3(0.40, 0.31, 0.2) * (0.92 + 0.12 * n2 + 0.05 * n4);
-vec3 seaSand = vec3(0.78, 0.7, 0.52) * (0.88 + 0.14 * n1 + 0.06 * n3);
+vec3 seaSand = vec3(0.86, 0.8, 0.62) * (0.88 + 0.14 * n1 + 0.06 * n3);
 seaSand *= 0.93 + 0.07 * sin(dot(wp.xz, vec2(1.7, 4.3)) + n2 * 6.0);
-vec3 grass = mix(vec3(0.085, 0.15, 0.03), vec3(0.19, 0.21, 0.06), n1) * (0.8 + 0.35 * n2 + 0.1 * n4);
+vec3 grass = mix(vec3(0.11, 0.24, 0.035), vec3(0.27, 0.34, 0.07), n1) * (0.8 + 0.35 * n2 + 0.1 * n4);
 vec3 soil = vec3(0.16, 0.10, 0.055) * (0.8 + 0.4 * n3);
 vec3 rockC = mix(vec3(0.36, 0.34, 0.31), vec3(0.2, 0.2, 0.19), n2) * (0.8 + 0.35 * n3);
 rockC = mix(rockC, vec3(0.1, 0.14, 0.05), smoothstep(0.55, 0.9, vWN.y) * 0.5 * n1);
@@ -227,12 +228,14 @@ diffuseColor.rgb *= col;
   // sand micro-relief: wind ripples + grain (world-space gradient → view space)
   vec2 q = vWPos.xz;
   float e = 0.03;
-  float r0 = lsNoise(q * vec2(1.1, 2.6)) * 0.6 + lsNoise(q * 5.0) * 0.4;
-  float rx = lsNoise((q + vec2(e, 0.0)) * vec2(1.1, 2.6)) * 0.6 + lsNoise((q + vec2(e, 0.0)) * 5.0) * 0.4;
-  float rz = lsNoise((q + vec2(0.0, e)) * vec2(1.1, 2.6)) * 0.6 + lsNoise((q + vec2(0.0, e)) * 5.0) * 0.4;
+  // long, low wind ripples across the beach + fine grain
+  vec2 rq = vec2(q.x * 1.8 + q.y * 0.6, q.y * 7.5 - q.x * 1.2);
+  float r0 = lsNoise(rq) * 0.55 + lsNoise(q * 9.0) * 0.45;
+  float rx = lsNoise(rq + vec2(e * 1.8, -e * 1.2)) * 0.55 + lsNoise((q + vec2(e, 0.0)) * 9.0) * 0.45;
+  float rz = lsNoise(rq + vec2(e * 0.6, e * 7.5)) * 0.55 + lsNoise((q + vec2(0.0, e)) * 9.0) * 0.45;
   vec2 grad = vec2(rx - r0, rz - r0) / e;
   float sandAmt = (1.0 - g) * (1.0 - rockMask) * (1.0 - vMask.x);
-  float k = 0.05 * sandAmt * mix(1.0, 0.5, wetMask);
+  float k = 0.022 * sandAmt * mix(1.0, 0.5, wetMask);
   normal = normalize(normal - (viewMatrix * vec4(grad.x, 0.0, grad.y, 0.0)).xyz * k);
 }`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
@@ -254,7 +257,7 @@ if (depthW > 0.0) {
 
   const mesh = new THREE.Mesh(geometry, material);
   mesh.receiveShadow = true;
-  mesh.castShadow = true;
+  mesh.castShadow = false; // the island is low; skipping it keeps the shadow pass cheap
   mesh.name = 'terrain';
 
   return { mesh, heightTex, extent: TERRAIN_EXTENT, heightAt, normalAt, seaLevel: SEA_LEVEL };

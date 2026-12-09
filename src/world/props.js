@@ -43,10 +43,10 @@ ${GLSL_NOISE}`)
       .replace('#include <map_fragment>', `
 float rn1 = lsFbm(vRW.xz * 1.7 + vRW.y * 0.9);
 float rn2 = lsNoise(vRW.xz * 9.0 + vRW.y * 6.0);
-vec3 rc = mix(vec3(0.42, 0.38, 0.33), vec3(0.27, 0.25, 0.23), rn1) * (0.82 + 0.3 * rn2);
+vec3 rc = mix(vec3(0.56, 0.48, 0.38), vec3(0.4, 0.34, 0.28), rn1) * (0.82 + 0.3 * rn2);
 rc = mix(rc, vec3(0.5, 0.42, 0.32), smoothstep(0.55, 0.8, rn1) * 0.4);
 float moss = smoothstep(0.35, 0.85, vRN.y + (rn1 - 0.5) * 0.7) * smoothstep(0.25, 0.7, vRW.y) * uMoss;
-rc = mix(rc, mix(vec3(0.16, 0.22, 0.05), vec3(0.3, 0.33, 0.08), rn2), moss);
+rc = mix(rc, mix(vec3(0.2, 0.3, 0.06), vec3(0.36, 0.42, 0.1), rn2), moss);
 float wetBand = 1.0 - smoothstep(0.05, 0.45, vRW.y);
 rc *= mix(1.0, 0.55, wetBand);
 rc = mix(rc, vec3(0.1, 0.11, 0.06), (1.0 - smoothstep(-0.6, 0.0, vRW.y)) * 0.6);
@@ -69,15 +69,16 @@ if (dW > 0.0) {
   return m;
 }
 
-// Rock clusters: [x, z, count, size, spread]
+// Rock clusters: [x, z, count, size, spread] — mossy boulders where the beach meets the water by the
+// pier (like the reference), a few on the west shore and on the green rise behind the hut.
 const CLUSTERS = [
-  [3.2, 33.4, 7, 1.1, 2.2],   // in front of the hut where beach meets water (pier starts here)
-  [8.8, 34.6, 5, 1.0, 2.0],   // east of the pier, half in the water
-  [12.5, 37.6, 3, 0.8, 1.6],  // offshore, in the shallows
-  [-3.8, 34.2, 4, 0.75, 1.6], // beach toward the start point
-  [-8.5, -6.0, 5, 1.6, 3.5],  // hill outcrop
-  [6.0, -15.0, 3, 1.3, 2.5],
-  [-20.0, 31.0, 3, 0.6, 1.2],
+  [3.0, 14.6, 6, 1.05, 2.0],   // beside the pier start, where beach meets water
+  [8.4, 15.2, 4, 0.9, 1.8],    // east of the pier, half in the water
+  [11.0, 20.5, 3, 0.65, 1.3],  // offshore, in the shallows
+  [-11.5, 7.5, 5, 1.0, 2.0],   // west shore
+  [-14.0, -1.0, 3, 0.9, 1.6],
+  [-5.5, -11.5, 3, 1.1, 2.0],  // on the rise behind the hut
+  [19.5, 6.5, 2, 0.6, 1.0],    // tip of the east spit
 ];
 
 // ---------- Boat hull ----------
@@ -157,26 +158,38 @@ function makeBoat(M) {
 }
 
 // ---------- Karst islands ----------
-function karstGeometry(k) {
-  const rand = mulberry32(k.seed);
-  const RINGS = 48, SIDES = 72;
+// Each island is a cluster of tower "lobes": sheer, fluted limestone walls with horizontal strata and
+// ledges, a tidal notch at the waterline, and a rounded, bumpy cap of jungle.
+function karstLobe(r, h, seed) {
+  const RINGS = 64, SIDES = 80;
   const pos = [], hgt = [], idx = [];
-  const o = k.seed * 3.1;
+  const o = seed * 3.7;
+  const strata = 5 + (seed % 4);
   for (let i = 0; i <= RINGS; i++) {
     const t = i / RINGS;
     for (let s = 0; s <= SIDES; s++) {
       const a = (s / SIDES) * Math.PI * 2;
       const ca = Math.cos(a), sa = Math.sin(a);
-      // profile: tall cliffs, a tidal notch at the base, a rounded green top
-      let prof;
-      if (t < 0.06) prof = 0.84 + t * 1.5;
-      else if (t < 0.8) prof = 0.93 + 0.07 * Math.sin(t * 3.2);
-      else prof = Math.sqrt(Math.max(0, 1 - Math.pow((t - 0.8) / 0.2, 2))) * 0.95;
-      const n1 = fbm3(v3, ca * 1.4 + o, t * 2.2, sa * 1.4, 4);
-      const n2 = fbm3(v3, ca * 5 + o, t * 0.8, sa * 5, 2); // vertical fluting
-      const r = k.r * prof * (1 + n1 * 0.5 + n2 * 0.12) * (0.9 + 0.2 * Math.sin(a * 2 + rand() * 0.01));
-      const y = t * k.h * (1 + n1 * 0.12) - 6;
-      pos.push(ca * r, y, sa * r);
+      // cross-section: irregular, with deep vertical fluting
+      const n1 = fbm3(v3, ca * 1.1 + o, t * 1.4 + o * 0.3, sa * 1.1, 4);
+      const flute = fbm3(v3, ca * 6 + o, t * 0.7, sa * 6, 2);
+      // profile: notch at the waterline, sheer walls with stepped strata, a taper, a rounded cap
+      let prof = 1 - 0.16 * t;
+      if (t < 0.06) prof *= 0.8 + 0.2 * (t / 0.06);
+      const band = (t * strata + n1 * 0.6) % 1;
+      prof *= 1 + 0.045 * smoothstepJS(0.75, 0.95, band) - 0.02;
+      // rounded cap: the radius closes smoothly while height keeps rising (no overhanging "mushroom")
+      const cap = 0.8;
+      let yN = t;
+      if (t > cap) {
+        const u = (t - cap) / (1 - cap);
+        prof *= Math.sqrt(Math.max(0, 1 - u * u));
+        yN = cap + (t - cap) * 0.6;
+      }
+      const rr = r * prof * (1 + n1 * 0.5 + flute * 0.14);
+      let y = yN * h - 6;
+      if (t > cap) y += h * 0.02 * fbm3(v3, ca * 4 + o, 3.3, sa * 4, 3) * Math.min(1, (t - cap) * 10); // canopy bumps
+      pos.push(ca * rr, y, sa * rr);
       hgt.push(t);
     }
   }
@@ -191,9 +204,34 @@ function karstGeometry(k) {
   g.computeVertexNormals();
   return g;
 }
+const smoothstepJS = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+
+// An island: a tall main tower with shoulders and a smaller stack beside it.
+function karstIsland(k, mat) {
+  const rand = mulberry32(k.seed);
+  const g = new THREE.Group();
+  const lobes = [{ x: 0, z: 0, r: k.r * 0.62, h: k.h }];
+  const n = 2 + Math.floor(rand() * 3);
+  for (let i = 0; i < n; i++) {
+    const a = rand() * Math.PI * 2, d = k.r * (0.45 + rand() * 0.45);
+    lobes.push({ x: Math.cos(a) * d, z: Math.sin(a) * d, r: k.r * (0.32 + rand() * 0.25), h: k.h * (0.35 + rand() * 0.45) });
+  }
+  if (rand() < 0.8) { // a detached sea stack
+    const a = rand() * Math.PI * 2;
+    lobes.push({ x: Math.cos(a) * k.r * 1.6, z: Math.sin(a) * k.r * 1.6, r: k.r * 0.18, h: k.h * (0.3 + rand() * 0.25) });
+  }
+  lobes.forEach((l, i) => {
+    const m = new THREE.Mesh(karstLobe(l.r, l.h, k.seed * 10 + i), mat);
+    m.position.set(l.x, 0, l.z);
+    m.rotation.y = rand() * Math.PI * 2;
+    g.add(m);
+  });
+  g.position.set(k.x, 0, k.z);
+  return g;
+}
 
 function karstMaterial() {
-  const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95 });
+  const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92 });
   m.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nattribute float aH; varying float vH; varying vec3 vKW; varying vec3 vKN;')
@@ -201,14 +239,21 @@ function karstMaterial() {
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>\nvarying float vH; varying vec3 vKW; varying vec3 vKN;\n${GLSL_NOISE}`)
       .replace('#include <map_fragment>', `
-float kn = lsFbm(vec2(vKW.x + vKW.z, vKW.y * 0.15) * 0.05);
-float streak = lsNoise(vec2((vKW.x - vKW.z) * 0.12, vKW.y * 0.01));
-vec3 lime = mix(vec3(0.34, 0.3, 0.26), vec3(0.5, 0.4, 0.3), kn);
-lime = mix(lime, vec3(0.13, 0.13, 0.13), smoothstep(0.4, 0.8, streak) * 0.7);
-float green = smoothstep(0.35, 0.7, vKN.y + kn * 0.4) + smoothstep(0.78, 0.9, vH);
-green = clamp(green + smoothstep(0.6, 0.9, kn) * 0.5 * step(0.2, vH), 0.0, 1.0);
-vec3 kc = mix(lime, mix(vec3(0.08, 0.14, 0.04), vec3(0.14, 0.2, 0.06), kn), green);
-kc *= mix(0.55, 1.0, smoothstep(0.0, 0.05, vH));
+float kn = lsFbm(vec2(vKW.x + vKW.z, vKW.y * 0.4) * 0.03);
+float streak = lsNoise(vec2((vKW.x - vKW.z) * 0.09, vKW.y * 0.008)) * 0.7 + lsNoise(vec2((vKW.x + vKW.z) * 0.3, vKW.y * 0.02)) * 0.3;
+// warm limestone: cream-grey with orange iron stains and dark rain streaks
+vec3 lime = mix(vec3(0.5, 0.45, 0.38), vec3(0.62, 0.5, 0.37), kn);
+lime = mix(lime, vec3(0.74, 0.5, 0.3), smoothstep(0.55, 0.8, streak) * 0.55);
+lime = mix(lime, vec3(0.2, 0.2, 0.19), smoothstep(0.2, 0.0, streak) * 0.75);
+// jungle: on the cap, on ledges, and clinging in patches
+float ledge = smoothstep(0.45, 0.75, vKN.y + kn * 0.3);
+float cap = smoothstep(0.7, 0.86, vH + kn * 0.12);
+float cling = smoothstep(0.55, 0.75, lsFbm(vKW.xy * 0.05 + vKW.zy * 0.05)) * step(0.1, vH) * 0.85;
+float green = clamp(max(max(ledge, cap), cling), 0.0, 1.0);
+vec3 jungle = mix(vec3(0.1, 0.2, 0.05), vec3(0.2, 0.32, 0.08), lsNoise(vKW.xz * 0.15 + vKW.y * 0.1));
+vec3 kc = mix(lime, jungle, green);
+// wet, dark base at the waterline
+kc *= mix(0.45, 1.0, smoothstep(0.0, 0.06, vH));
 diffuseColor.rgb *= kc;`);
   };
   m.customProgramCacheKey = () => 'ls-karst';
@@ -243,7 +288,7 @@ export function createProps(shared, collision, heightAt, getWaterHeight) {
   }
   // scattered small stones on the beach
   for (let i = 0; i < 26; i++) {
-    const a = rand() * Math.PI * 2, r = 30 + rand() * 12;
+    const a = rand() * Math.PI * 2, r = 12 + rand() * 9;
     const x = Math.cos(a) * r, z = Math.sin(a) * r;
     const h = heightAt(x, z);
     if (h < -0.6 || h > 1.4) continue;
@@ -257,9 +302,10 @@ export function createProps(shared, collision, heightAt, getWaterHeight) {
   }
 
   // --- Pier: starts where the sand drops below the deck ---
-  let z0 = 26;
-  while (z0 < 40 && heightAt(PIER.x, z0) > PIER.deckY - 0.12) z0 += 0.1;
-  z0 -= 0.6;
+  // start on the beach a few metres before the waterline (like the reference), reach well out into the water
+  let z0 = 4;
+  while (z0 < 24 && heightAt(PIER.x, z0) > PIER.deckY - 0.28) z0 += 0.1;
+  z0 -= 0.3;
   const z1 = z0 + (PIER.z1 - PIER.z0);
   PIER.z0 = z0; PIER.z1 = z1;
   const kit = new Kit();
@@ -305,6 +351,7 @@ export function createProps(shared, collision, heightAt, getWaterHeight) {
 
   // --- Boat ---
   const boat = makeBoat(M);
+  BOAT.x = PIER.x + 1.7;
   BOAT.z = z1 - 1.9;
   boat.position.set(BOAT.x, 0, BOAT.z);
   boat.rotation.y = BOAT.yaw;
@@ -316,7 +363,7 @@ export function createProps(shared, collision, heightAt, getWaterHeight) {
   // --- Driftwood ---
   const driftTex = woodTexture({ key: 'drift', boards: 3, tone: [150, 140, 126], weather: 0.7, seed: 41, gap: 0.0 });
   const drift = new THREE.MeshStandardMaterial({ map: driftTex, bumpMap: driftTex, bumpScale: 2, roughness: 0.95 });
-  for (const [x, z, len, rot] of [[-9.5, 31.5, 2.6, 0.5], [-1.5, 32.6, 1.6, -0.9], [-13.5, 35.5, 1.2, 1.8]]) {
+  for (const [x, z, len, rot] of [[-6.5, 9.5, 2.4, 0.5], [0.8, 11.2, 1.5, -0.9], [-9.0, 11.5, 1.2, 1.8]]) {
     const g = new THREE.CylinderGeometry(0.07, 0.11, len, 10, 12);
     const p = g.attributes.position;
     const uvA = g.attributes.uv;
@@ -342,22 +389,12 @@ export function createProps(shared, collision, heightAt, getWaterHeight) {
 
   // --- Karst islands on the horizon ---
   const kMat = karstMaterial();
-  for (const k of KARSTS) {
-    const mesh = new THREE.Mesh(karstGeometry(k), kMat);
-    mesh.position.set(k.x, 0, k.z);
-    mesh.rotation.y = k.seed;
-    group.add(mesh);
-    // a smaller companion stack
-    const k2 = { ...k, h: k.h * 0.55, r: k.r * 0.4, seed: k.seed + 20 };
-    const m2 = new THREE.Mesh(karstGeometry(k2), kMat);
-    m2.position.set(k.x + k.r * 1.3, 0, k.z - k.r * 0.4);
-    group.add(m2);
-  }
+  for (const k of KARSTS) group.add(karstIsland(k, kMat));
 
   // --- Far-off boats (simple silhouettes) ---
   const farBoats = [];
   const farMat = new THREE.MeshStandardMaterial({ color: 0x3b2e24, roughness: 0.8 });
-  for (const [x, z, yaw] of [[260, 520, 0.4], [520, 610, -0.3]]) {
+  for (const [x, z, yaw] of [[150, 330, 0.4], [420, 300, -0.3]]) {
     const b = new THREE.Group();
     const { g } = hullGeometry(9, 1.2, 0.6);
     const h = new THREE.Mesh(g, farMat);

@@ -22,7 +22,7 @@ for (const w of WAVES) {
   w.omega = Math.sqrt(9.81 * w.k);
 }
 // Lagoon is calm; the open sea beyond the reef swells more.
-const waveMask = (r) => lerp(0.16, 1, smoothstep(95, 175, r));
+const waveMask = (r) => lerp(0.16, 1, smoothstep(70, 135, r));
 
 function radialGeometry(rings, segments, maxR = 7000) {
   // r_i = a (e^{b i} - 1): first ring ~0.35 m, last ring maxR
@@ -110,7 +110,7 @@ varying vec2 vGrad;
 void main() {
   vec3 p = position;
   float r = length(p.xz);
-  float m = mix(0.16, 1.0, smoothstep(95.0, 175.0, r)) * uWaveScale;
+  float m = mix(0.16, 1.0, smoothstep(70.0, 135.0, r)) * uWaveScale;
   float h = 0.0;
   vec2 g = vec2(0.0);
   for (int i = 0; i < 4; i++) {
@@ -163,6 +163,8 @@ void main() {
   vec3 R = reflect(-V, N);
   R.y = abs(R.y);
   vec3 refl = textureLod(uEnv, R, 1.0 + 3.0 * (1.0 - fade)).rgb * uEnvGain;
+  // reflect the sky as deep as it is shown (the capture is unsaturated)
+  refl = max(mix(vec3(dot(refl, vec3(0.2126, 0.7152, 0.0722))), refl, 1.35), 0.0);
 
   // Sun (or moon) glint: tight core + soft sheen.
   vec3 H = normalize(uSunDir + V);
@@ -175,7 +177,7 @@ void main() {
 
   // Shore foam: a soft lapping band at the waterline.
   float lap = 0.06 * sin(uTime * 0.9 + vWPos.x * 0.15 + vWPos.z * 0.1) + 0.04 * sin(uTime * 1.7 + vWPos.z * 0.3);
-  float band = 1.0 - smoothstep(0.0, 0.22 + lap, depth);
+  float band = 1.0 - smoothstep(0.0, 0.13 + lap * 0.6, depth);
   float fn = lsNoise(vWPos.xz * 2.2 + vec2(uTime * 0.15, -uTime * 0.11)) * 0.6 + lsNoise(vWPos.xz * 7.0 - uTime * 0.2) * 0.4;
   float foamA = band * smoothstep(0.35, 0.7, fn + band * 0.35) * uFoam;
   vec3 skyAmb = textureLod(uEnv, vec3(0.0, 1.0, 0.0), 6.0).rgb;

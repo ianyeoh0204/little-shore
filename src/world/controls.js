@@ -1,11 +1,14 @@
-// First-person walking. Desktop: drag to look, WASD/arrows to move, Shift to jog, click the ground to walk there.
-// Touch: left-side virtual joystick to move, right-side drag to look, tap the ground to walk there.
+// First-person walking, calm: an unhurried walk (~1.6 m/s), eased acceleration and an eased, damped look
+// (input sets a target view; the camera glides to it). No head bob.
+// Desktop: drag to look, WASD/arrows to move (Q/E turn), Shift to jog, click the ground to walk there.
+// Touch: left-side virtual joystick to move, right-side drag to look, tap the ground to walk there (no jog).
 import * as THREE from 'three';
 import { PLAYER } from './layout.js';
 
 export function createControls({ camera, canvas, collision, getWaterHeight, raycastTargets = () => [] }) {
   const state = {
-    x: 0, z: 0, feet: 0, yaw: 0, pitch: 0,
+    x: 0, z: 0, feet: 0, yaw: 0, pitch: 0,   // yaw/pitch: where you want to look (input)
+    viewYaw: 0, viewPitch: 0,                 // where the camera looks (eased toward yaw/pitch)
     vx: 0, vz: 0,
     target: null, stuck: 0, fly: false,
     wading: 0,
@@ -60,7 +63,7 @@ export function createControls({ camera, canvas, collision, getWaterHeight, rayc
     const dx = e.clientX - look.lx, dy = e.clientY - look.ly;
     look.lx = e.clientX; look.ly = e.clientY;
     look.moved = Math.max(look.moved, Math.hypot(e.clientX - look.sx, e.clientY - look.sy));
-    const sens = e.pointerType === 'touch' ? 0.0055 : 0.0042;
+    const sens = e.pointerType === 'touch' ? 0.005 : 0.0036;
     state.yaw -= dx * sens;
     state.pitch = Math.max(-1.35, Math.min(1.35, state.pitch - dy * sens));
   });
@@ -122,14 +125,19 @@ export function createControls({ camera, canvas, collision, getWaterHeight, rayc
     // an explicit height above the ground = free "fly" camera for screenshots, until you move
     state.fly = y !== undefined && y !== null && y > collision.groundHeight(x, z) + 0.5;
     state.yaw = yaw; state.pitch = pitch;
+    state.viewYaw = yaw; state.viewPitch = pitch;
     state.vx = state.vz = 0;
     state.target = null;
     apply();
   }
 
-  function apply() {
+  function apply(dt = 0) {
+    // eased look: exponential damping toward the target view (frame-rate independent)
+    const k = dt > 0 ? 1 - Math.exp(-dt * 9) : 1;
+    state.viewYaw += (state.yaw - state.viewYaw) * k;
+    state.viewPitch += (state.pitch - state.viewPitch) * k;
     camera.position.set(state.x, state.feet + PLAYER.eye, state.z);
-    camera.rotation.set(state.pitch, state.yaw, 0, 'YXZ');
+    camera.rotation.set(state.viewPitch, state.viewYaw, 0, 'YXZ');
   }
 
   function update(dt) {
@@ -138,11 +146,11 @@ export function createControls({ camera, canvas, collision, getWaterHeight, rayc
     if (keys.has('KeyS') || keys.has('ArrowDown')) f -= 1;
     if (keys.has('KeyD') || keys.has('ArrowRight')) r += 1;
     if (keys.has('KeyA') || keys.has('ArrowLeft')) r -= 1;
-    if (keys.has('KeyQ')) state.yaw += dt * 1.8;
-    if (keys.has('KeyE')) state.yaw -= dt * 1.8;
+    if (keys.has('KeyQ')) state.yaw += dt * 1.3;
+    if (keys.has('KeyE')) state.yaw -= dt * 1.3;
     if (stick.id !== null) { f -= stick.y; r += stick.x; }
     if (state.fly) {
-      if (!f && !r && !state.target) { apply(); return; }
+      if (!f && !r && !state.target) { apply(dt); return; }
       state.fly = false;
     }
     const sin = Math.sin(state.yaw), cos = Math.cos(state.yaw);
@@ -160,8 +168,8 @@ export function createControls({ camera, canvas, collision, getWaterHeight, rayc
     const water = getWaterHeight(state.x, state.z);
     state.wading = Math.max(0, water - state.feet);
     const speed = (jog ? PLAYER.jog : PLAYER.walk) * (1 - Math.min(0.55, state.wading * 1.1));
-    // smooth acceleration
-    const k = Math.min(1, dt * 10);
+    // eased acceleration (gentle start and stop)
+    const k = 1 - Math.exp(-dt * 5.5);
     state.vx += (wx * speed - state.vx) * k;
     state.vz += (wz * speed - state.vz) * k;
     if (Math.hypot(state.vx, state.vz) > 1e-3) {
@@ -179,7 +187,7 @@ export function createControls({ camera, canvas, collision, getWaterHeight, rayc
     const dy = ground - state.feet;
     state.feet += dy * Math.min(1, dt * (dy > 0 ? 14 : 9));
     if (Math.abs(dy) < 0.002) state.feet = ground;
-    apply();
+    apply(dt);
   }
 
   return { state, update, teleport, walkToScreen, keys };

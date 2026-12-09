@@ -6,7 +6,6 @@ import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
 import { GLSL_NOISE, smoothstep, lerp } from './noise.js';
 import { QUALITY } from './quality.js';
-import { acesDisplay } from './renderer.js';
 
 // SunCalc: azimuth from south, positive toward west. World: +X east, +Z south.
 export function dirFromAzAlt(az, alt, out = new THREE.Vector3()) {
@@ -22,7 +21,7 @@ const EXTRA_UNIFORMS = () => ({
   uCloudLit: { value: new THREE.Color(1, 1, 1) },
   uOvercastColor: { value: new THREE.Color(0.5, 0.52, 0.55) },
   uGroundTone: { value: new THREE.Color(0.05, 0.08, 0.1) },
-  uNightSky: { value: new THREE.Color(0.007, 0.013, 0.034) },
+  uNightSky: { value: new THREE.Color(0.011, 0.021, 0.056) }, // deep blue, never black
   uMoonDir: { value: new THREE.Vector3(0, 1, 0) },
   uMoonVis: { value: 0 },
   uWindDir: { value: new THREE.Vector2(1, 0.3) },
@@ -88,6 +87,11 @@ if (up > 0.0 && uCloud > 0.01) {
 }
 // overcast veil
 col = mix(col, uOvercastColor * (0.8 + 0.3 * clamp(up, 0.0, 1.0)), uOvercast);
+// the visible sky a touch deeper and more saturated (not the lighting capture)
+if (uEnvPass < 0.5) {
+  float sl = dot(col, vec3(0.2126, 0.7152, 0.0722));
+  col = max(mix(vec3(sl), col, 1.3), 0.0) * mix(0.9, 0.82, clamp(up * 2.0, 0.0, 1.0));
+}
 // below the horizon: the sea (lighting from below is dim and blue-green)
 col = mix(col, uGroundTone, 1.0 - smoothstep(-0.08, -0.005, up));
 gl_FragColor = vec4( col, 1.0 );
@@ -113,7 +117,7 @@ export function createSky({ renderer, scene }) {
   const sky = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), makeMat(false));
   sky.scale.setScalar(4000);
   sky.frustumCulled = false;
-  sky.renderOrder = -10;
+  sky.renderOrder = 50; // last among opaques: only shaded where nothing else covers it
   scene.add(sky);
 
   // Sky-only scene for environment/reflection capture.
@@ -150,7 +154,7 @@ export function createSky({ renderer, scene }) {
   sunLight.castShadow = true;
   const sh = sunLight.shadow;
   sh.bias = -0.0003;
-  sh.normalBias = 0.1;
+  sh.normalBias = 0.025;
   sh.radius = 2.5;
   scene.add(sunLight, sunLight.target);
   const hemi = new THREE.HemisphereLight(0xbfd8ff, 0xd8c8a8, 0.3);
@@ -158,7 +162,7 @@ export function createSky({ renderer, scene }) {
   function applyShadowQuality() {
     sh.mapSize.set(QUALITY.shadowMapSize, QUALITY.shadowMapSize);
     const e = QUALITY.shadowExtent;
-    Object.assign(sh.camera, { left: -e, right: e, top: e, bottom: -e, near: 1, far: 260 });
+    Object.assign(sh.camera, { left: -e, right: e, top: e, bottom: -e, near: 1, far: 140 });
     sh.camera.updateProjectionMatrix();
     if (sh.map) { sh.map.dispose(); sh.map = null; }
   }
@@ -260,19 +264,23 @@ export function createSky({ renderer, scene }) {
     if (sinA > -0.02 || moonUp < 0.01) {
       state.keyDir.copy(sinA > -0.02 ? state.sunDir : new THREE.Vector3(0.3, 0.8, 0.5).normalize());
       sunLight.color.copy(sinA > -0.02 ? state.sunColor : new THREE.Color(0.55, 0.65, 1.0));
-      sunLight.intensity = sinA > -0.02 ? sunI : 0.06 * (1 - look.cloud * 0.6);
+      sunLight.intensity = sinA > -0.02 ? sunI : 0.09 * (1 - look.cloud * 0.6);
     } else {
       state.keyDir.copy(state.moonDir);
       sunLight.color.setRGB(0.55, 0.66, 1.0);
-      sunLight.intensity = Math.max(moonI, 0.05);
+      sunLight.intensity = Math.max(moonI, 0.08);
     }
     // Hemisphere: modest; most ambient comes from the environment map.
     const lum = Math.max(1e-4, 0.2126 * horizon[0] + 0.7152 * horizon[1] + 0.0722 * horizon[2]);
-    hemi.color.setRGB(horizon[0] / lum, horizon[1] / lum, horizon[2] / lum).multiplyScalar(0.9);
-    hemi.groundColor.setRGB(0.85, 0.75, 0.6);
-    hemi.intensity = lerp(0.05, 0.32, state.dayLevel) * (1 - 0.3 * look.cloud);
-    // Exposure: brighter at night/overcast so the scene stays readable but dark blue.
-    state.exposure = lerp(1.25, 0.3, state.dayLevel) * lerp(1, 1.25, look.cloud);
+    // Fill: the sky, warmed a little by sunlit sand and haze; warm sand bounce from below.
+    hemi.color.setRGB(horizon[0] / lum, horizon[1] / lum, horizon[2] / lum).lerp(state.sunColor, 0.35 * state.dayLevel).multiplyScalar(0.9);
+    hemi.groundColor.setRGB(0.95, 0.74, 0.5);
+    hemi.intensity = lerp(0.06, 0.42, state.dayLevel) * (1 - 0.3 * look.cloud);
+    // Exposure by sun height: bright, saturated noon; a lifted golden hour; readable, deep-blue nights.
+    let ex = lerp(1.6, 0.62, smoothstep(-0.2, 0.0, sinA));
+    ex = lerp(ex, 0.42, smoothstep(0.0, 0.1, sinA));
+    ex = lerp(ex, 0.35, smoothstep(0.1, 0.42, sinA));
+    state.exposure = ex * lerp(1, 1.3, look.cloud);
 
     // Environment refresh when the sun moved ~1°, or weather/quality changed.
     const key = `${weather}`;
@@ -301,14 +309,14 @@ export function createSky({ renderer, scene }) {
     p.y = Math.round(p.y / texel) * texel;
     p.applyMatrix4(_lightSpace);
     sunLight.target.position.copy(p);
-    sunLight.position.copy(p).addScaledVector(state.keyDir, 120);
+    sunLight.position.copy(p).addScaledVector(state.keyDir, 60);
     sunLight.target.updateMatrixWorld();
-    // Fog: three mixes fog after tone mapping, in output (sRGB) space, and converts fog.color from the
-    // working space to sRGB itself — so give it the tone-mapped horizon as an sRGB colour. Nudged blue.
-    const hz = [horizon[0] * 0.94, horizon[1] * 0.99, horizon[2] * 1.08];
-    const d = acesDisplay(hz, exposure);
-    fog.color.setRGB(d[0], d[1], d[2], THREE.SRGBColorSpace);
-    fog.density = lerp(0.00052, 0.0011, state.cloud);
+    // Fog mixes in linear HDR (the scene renders into an HDR target, post.js tone-maps), so its colour
+    // is the linear horizon radiance, nudged blue.
+    const hl = 0.2126 * horizon[0] + 0.7152 * horizon[1] + 0.0722 * horizon[2];
+    fog.color.setRGB(horizon[0] * 0.94, horizon[1] * 0.99, horizon[2] * 1.08);
+    fog.color.setRGB(hl + (fog.color.r - hl) * 1.3, hl + (fog.color.g - hl) * 1.3, hl + (fog.color.b - hl) * 1.3).multiplyScalar(0.88);
+    fog.density = lerp(0.0009, 0.0014, state.cloud);
   }
 
   return {

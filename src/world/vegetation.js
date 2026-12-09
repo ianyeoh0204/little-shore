@@ -5,6 +5,7 @@ import { frondTexture, barkTexture, leafClusterTexture } from './textures.js';
 import { mulberry32 } from './noise.js';
 import { Kit } from './kit.js';
 import { HUT, PIER } from './layout.js';
+import { patchFoliage } from './materials.js';
 
 // Wind sway in world space. Geometry is built in palm-local coordinates with the group at the trunk base.
 // aSway: 0 at the ground … 1 at the crown (trunk bend); aTip: 0 at a frond's base … 1 at its tip (flutter).
@@ -34,8 +35,9 @@ attribute float aTip;`)
   };
 }
 
-function swayMaterials(shared, mat, key, strength) {
-  mat.onBeforeCompile = windPatch(shared, { strength });
+function swayMaterials(shared, mat, key, strength, foliage = false) {
+  const wind = windPatch(shared, { strength });
+  mat.onBeforeCompile = foliage ? (sh) => { wind(sh); patchFoliage(sh, shared, 0.7); } : wind;
   mat.customProgramCacheKey = () => key;
   const depth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map: mat.map, alphaTest: mat.alphaTest });
   depth.onBeforeCompile = windPatch(shared, { strength });
@@ -66,7 +68,7 @@ function trunkGeometry(curve, rBase, rTop, rings = 28, sides = 12) {
   }
   for (let i = 0; i < rings; i++) for (let s = 0; s < sides; s++) {
     const a = i * (sides + 1) + s, b = a + sides + 1;
-    idx.push(a, b, a + 1, a + 1, b, b + 1);
+    idx.push(a, a + 1, b, a + 1, b + 1, b); // outward-facing winding
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
@@ -129,10 +131,11 @@ function crownGeometry(crown, rand, count, size) {
   return g;
 }
 
-const PALMS = [
-  [-6.2, 19.5, 9.5], [-3.8, 16.0, 10.5], [4.6, 18.2, 9.0], [6.9, 23.0, 8.2], [-8.8, 25.8, 7.6],
-  [-11.6, 20.4, 10.8], [1.8, 14.4, 11.5], [9.6, 17.6, 9.8], [-9.6, 29.6, 7.4], [11.4, 26.2, 8.6],
-  [-14.4, 28.4, 8.8], [-1.0, 10.0, 9.2], [13.8, 21.0, 10.2], [-17.5, 23.5, 9.6], [16.5, 14.5, 8.9],
+// 8 palms clustered around the hut (x, z, height), like the reference: tall ones behind, two leaning
+// out over the beach, one on the east spit.
+const PALMS = [ // hut-relative (dx, dz, height)
+  [-5.0, 1.8, 9.4], [-5.6, -2.8, 10.6], [4.9, 2.6, 8.8], [5.4, -2.2, 10.2],
+  [-1.8, -6.6, 11.2], [3.4, -7.2, 9.6], [-8.4, 7.2, 7.6], [11.5, 6.0, 8.2],
 ];
 
 export function createVegetation(shared, collision, heightAt) {
@@ -141,17 +144,18 @@ export function createVegetation(shared, collision, heightAt) {
   const bark = new THREE.MeshStandardMaterial({ map: barkTexture(), roughness: 0.95 });
   const barkDepth = swayMaterials(shared, bark, 'ls-palm-trunk', 1);
   const frond = new THREE.MeshStandardMaterial({ map: frondTexture(), alphaTest: 0.45, side: THREE.DoubleSide, roughness: 0.7 });
-  const frondDepth = swayMaterials(shared, frond, 'ls-palm-frond', 1);
+  const frondDepth = swayMaterials(shared, frond, 'ls-palm-frond', 1, true);
   const nutMat = new THREE.MeshStandardMaterial({ color: 0x5b5a2a, roughness: 0.6 });
   nutMat.onBeforeCompile = windPatch(shared);
   nutMat.customProgramCacheKey = () => 'ls-nut';
 
-  PALMS.forEach(([x, z, h], i) => {
+  PALMS.forEach(([dx, dz, h], i) => {
+    const x = HUT.x + dx, z = HUT.z + dz;
     const rand = mulberry32(100 + i);
     const y = heightAt(x, z) - 0.15;
     // lean away from the island centre (toward the light/sea), more for beach palms
-    const out = new THREE.Vector2(x, z).normalize();
-    const leanAmt = h * (0.12 + rand() * 0.2) * (Math.hypot(x, z) > 24 ? 1.5 : 1);
+    const out = new THREE.Vector2(x - HUT.x, z - HUT.z).normalize();
+    const leanAmt = h * (0.12 + rand() * 0.2) * (Math.hypot(x - HUT.x, z - HUT.z) > 7 ? 1.5 : 1);
     const lx = out.x * 0.7 + (rand() - 0.5) * 0.6, lz = out.y * 0.7 + (rand() - 0.5) * 0.6;
     const ll = Math.hypot(lx, lz);
     const pts = [];
@@ -191,33 +195,35 @@ export function createVegetation(shared, collision, heightAt) {
   });
 
   // Bushes: clusters of leaf cards, merged into one static mesh.
-  const bushMat = new THREE.MeshStandardMaterial({ map: leafClusterTexture('bush', [58, 112, 40]), alphaTest: 0.45, side: THREE.DoubleSide, roughness: 0.75 });
+  const bushMat = new THREE.MeshStandardMaterial({ map: leafClusterTexture('bush', [96, 158, 58]), alphaTest: 0.45, side: THREE.DoubleSide, roughness: 0.75 });
+  bushMat.onBeforeCompile = (sh) => patchFoliage(sh, shared, 0.5);
+  bushMat.customProgramCacheKey = () => 'ls-bush';
   const kit = new Kit();
   const rand = mulberry32(555);
   const card = new THREE.PlaneGeometry(1, 1);
   const tmp = new THREE.Object3D();
   const avoid = (x, z) => {
-    // keep paths clear: hut + porch + steps, pier approach, start area
-    if (x > HUT.x - 3.2 && x < HUT.x + 3.2 && z > HUT.z - 2.6 && z < HUT.z + 5.5) return true;
-    if (Math.abs(x - PIER.x) < 3 && z > HUT.z + 4) return true;
+    // keep paths clear: hut + porch + steps, the beach in front, the pier approach
+    if (x > HUT.x - HUT.w / 2 - 0.8 && x < HUT.x + HUT.w / 2 + 0.8 && z > HUT.z - HUT.d / 2 - 0.8 && z < HUT.z + HUT.d / 2 + HUT.porchDepth + 1.5) return true;
+    if (z > HUT.z + HUT.d / 2 + 1 && x > -4 && x < PIER.x + 3) return true;
     return false;
   };
   const spots = [];
-  // near the hut, like the reference (ferny clumps at the sides and back)
-  spots.push([-3.6, 24.5, 1.0], [-4.4, 21.0, 1.3], [3.8, 21.5, 1.1], [3.4, 18.0, 1.4], [-2.5, 17.6, 1.5], [1.0, 17.2, 1.2], [-6.8, 27.8, 0.9], [7.6, 26.2, 0.8]);
-  for (let i = 0; i < 90; i++) {
-    const a = rand() * Math.PI * 2, r = 4 + rand() * 26;
-    const x = Math.cos(a) * r, z = Math.sin(a) * r - 4;
+  // ferny clumps at the hut's sides and back (like the reference)
+  for (const [dx, dz, sz] of [[-4.2, 3.8, 1.0], [-4.6, 0.0, 1.3], [4.3, 4.2, 0.9], [4.4, 0.2, 1.2], [-2.6, -3.8, 1.5], [1.2, -4.0, 1.3], [-6.8, 5.8, 0.9], [7.4, 4.0, 0.8]]) spots.push([HUT.x + dx, HUT.z + dz, sz]);
+  for (let i = 0; i < 60; i++) {
+    const a = rand() * Math.PI * 2, r = 3 + rand() * 13;
+    const x = HUT.x + Math.cos(a) * r, z = HUT.z - 3 + Math.sin(a) * r * 0.8;
     const h = heightAt(x, z);
-    if (h < 1.7 || avoid(x, z)) continue;
-    spots.push([x, z, 0.9 + rand() * 1.4]);
+    if (h < 1.5 || avoid(x, z)) continue;
+    spots.push([x, z, 0.9 + rand() * 1.3]);
   }
-  // a denser green mass behind the hut (the start of the jungle; Stage 4 replaces this)
-  for (let i = 0; i < 70; i++) {
-    const x = -16 + rand() * 32, z = 2 + rand() * 13;
+  // a denser green mass on the rise behind the hut
+  for (let i = 0; i < 55; i++) {
+    const x = -10 + rand() * 20, z = HUT.z - 12 + rand() * 7;
     const h = heightAt(x, z);
-    if (h < 1.6 || avoid(x, z)) continue;
-    spots.push([x, z, 1.6 + rand() * 1.8]);
+    if (h < 1.4 || avoid(x, z)) continue;
+    spots.push([x, z, 1.5 + rand() * 1.6]);
   }
   for (const [x, z, s] of spots) {
     const y = heightAt(x, z);

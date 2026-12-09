@@ -1,17 +1,19 @@
-// The hut: raised plank floor on posts, porch with railing and steps, plank walls with a real door
-// opening (swinging door) and a sea-facing window with open shutters, thatched pitched roof over the porch.
+// The hut: a 6 × 5 m room on stilts. Raised plank floor, porch with railing and steps facing the sea,
+// plank walls with a real door opening (swinging door), a big sea window over the window seat, a side
+// window by the desk and a small back window over the kitchen; a thatched roof whose underside is a
+// vaulted plank ceiling with exposed tie beams, a ridge beam and a king post.
 // Everything in real metres; the same box list builds the walls and their colliders.
 import * as THREE from 'three';
 import { Kit } from './kit.js';
-import { HUT } from './layout.js';
+import { HUT, ZONES } from './layout.js';
 import { getMaterials } from './materials.js';
 
 export function createHut(collision) {
   const M = getMaterials();
   const kit = new Kit();
-  const scales = { siding: 1.2, panel: 1.2, trim: 0.7, floor: 1.0, deck: 1.1, post: 0.9, ceiling: 1.0, rafter: 0.9, thatch: 1.4, door: 0.9 };
+  const scales = { siding: 1.2, panel: 1.3, trim: 0.7, beam: 0.8, floor: 1.1, deck: 1.1, post: 0.9, ceiling: 1.2, rafter: 0.9, thatch: 1.4, door: 0.9 };
   for (const [k, s] of Object.entries(scales)) kit.uvScale.set(k, s);
-  ['panel', 'post', 'thatch', 'door'].forEach((k) => kit.uvRotate.add(k));
+  ['post', 'thatch', 'door', 'ceiling'].forEach((k) => kit.uvRotate.add(k));
 
   const W = HUT.w / 2, D = HUT.d / 2, T = HUT.wall;
   const F = HUT.floorY, G = HUT.ground, Yt = F + HUT.height;
@@ -33,12 +35,12 @@ export function createHut(collision) {
   box(-W - T + I, -W - T + 0.1, rimY0, rimY1, -D - T + I, PZ, { all: 'post' });
   box(W + T - 0.1, W + T - I, rimY0, rimY1, -D - T + I, PZ, { all: 'post' });
   box(-W - T, W + T, rimY0, rimY1, D + T - 0.05, D + T + 0.05, { all: 'post' });
-  for (const px of [-W - T + 0.07, W + T - 0.07]) {
-    for (const pz of [-D - T + 0.07, 0, D + T, PZ - 0.07]) {
-      box(px - 0.07, px + 0.07, G - 0.5, rimY0, pz - 0.07, pz + 0.07, { all: 'post' });
+  // stilts: a 3 × 4 grid under the room and porch
+  for (const px of [-W - T + 0.08, 0, W + T - 0.08]) {
+    for (const pz of [-D - T + 0.08, -D / 3, D / 3, D + T, PZ - 0.08]) {
+      box(px - 0.08, px + 0.08, G - 0.5, rimY0, pz - 0.08, pz + 0.08, { all: 'post' });
     }
   }
-  box(-0.07, 0.07, G - 0.5, rimY0, -0.07, 0.07, { all: 'post' });
 
   // Steps in front of the door (two treads + stringers).
   const sx0 = HUT.door.x0 - 0.12, sx1 = HUT.door.x1 + 0.12;
@@ -51,24 +53,49 @@ export function createHut(collision) {
     collision.addPlatform({ minX: X(sx0), maxX: X(sx1), minZ: Z(s.z0), maxZ: Z(s.z1), top: s.top, bottom: G - 1 });
   }
 
-  // --- Walls ---
+  // --- Walls (with openings) ---
   const y0 = F - 0.32;
-  const wo = HUT.window, dr = HUT.door, sw = HUT.sideWindow;
-  const front = { pz: 'siding', nz: 'panel', all: 'trim' };
-  wall(-W - T, wo.x0, y0, Yt, D, D + T, front);
-  wall(wo.x0, wo.x1, y0, F + wo.sill, D, D + T, front);
-  wall(wo.x0, wo.x1, F + wo.top, Yt, D, D + T, front);
-  wall(wo.x1, dr.x0, y0, Yt, D, D + T, front);
-  box(dr.x0, dr.x1, y0, F, D, D + T, { py: 'floor', pz: 'siding', nz: 'panel', all: 'trim' });
-  wall(dr.x0, dr.x1, F + dr.top, Yt, D, D + T, front);
-  wall(dr.x1, W + T, y0, Yt, D, D + T, front);
-  wall(-W - T, W + T, y0, Yt, -D - T, -D, { nz: 'siding', pz: 'panel', all: 'trim' });
-  wall(-W - T, -W, y0, Yt, -D, D, { nx: 'siding', px: 'panel', all: 'trim' });
-  const east = { px: 'siding', nx: 'panel', all: 'trim' };
-  wall(W, W + T, y0, Yt, -D, sw.z0, east);
-  wall(W, W + T, y0, F + sw.sill, sw.z0, sw.z1, east);
-  wall(W, W + T, F + sw.top, Yt, sw.z0, sw.z1, east);
-  wall(W, W + T, y0, Yt, sw.z1, D, east);
+  const wo = HUT.window, dr = HUT.door, sw = HUT.sideWindow, bw = HUT.backWindow, ww = HUT.westWindow;
+  // A wall running along x between z0..z1, with rectangular openings [{a0, a1, y0, y1}] (y above the floor).
+  function wallAlongX(z0, z1, openings, mats) {
+    let a = -W - T;
+    for (const o of [...openings].sort((p, q) => p.a0 - q.a0)) {
+      wall(a, o.a0, y0, Yt, z0, z1, mats);
+      if (o.y0 > 0) wall(o.a0, o.a1, y0, F + o.y0, z0, z1, mats);
+      else box(o.a0, o.a1, y0, F, z0, z1, { py: 'floor', ...mats });
+      wall(o.a0, o.a1, F + o.y1, Yt, z0, z1, mats);
+      a = o.a1;
+    }
+    wall(a, W + T, y0, Yt, z0, z1, mats);
+  }
+  function wallAlongZ(x0, x1, openings, mats) {
+    let a = -D;
+    const zw = (za, zb, ya, yb) => wall(x0, x1, ya, yb, za, zb, mats);
+    for (const o of openings) {
+      zw(a, o.a0, y0, Yt);
+      zw(o.a0, o.a1, y0, F + o.y0);
+      zw(o.a0, o.a1, F + o.y1, Yt);
+      a = o.a1;
+    }
+    zw(a, D, y0, Yt);
+  }
+  wallAlongX(D, D + T, [
+    { a0: wo.x0, a1: wo.x1, y0: wo.sill, y1: wo.top },
+    { a0: dr.x0, a1: dr.x1, y0: 0, y1: dr.top },
+  ], { pz: 'siding', nz: 'panel', all: 'trim' });
+  wallAlongX(-D - T, -D, [{ a0: bw.x0, a1: bw.x1, y0: bw.sill, y1: bw.top }], { nz: 'siding', pz: 'panel', all: 'trim' });
+  wallAlongZ(-W - T, -W, [{ a0: ww.z0, a1: ww.z1, y0: ww.sill, y1: ww.top }], { nx: 'siding', px: 'panel', all: 'trim' });
+  wallAlongZ(W, W + T, [{ a0: sw.z0, a1: sw.z1, y0: sw.sill, y1: sw.top }], { px: 'siding', nx: 'panel', all: 'trim' });
+  // skirting board inside
+  const sk = 0.09, st = 0.018;
+  box(-W, W, F, F + sk, -D, -D + st, { all: 'beam' });
+  box(-W, -W + st, F, F + sk, -D, ww.z0, { all: 'beam' });
+  box(-W, -W + st, F, F + sk, ww.z1, D, { all: 'beam' });
+  box(W - st, W, F, F + sk, -D, sw.z0, { all: 'beam' });
+  box(W - st, W, F, F + sk, sw.z1, D, { all: 'beam' });
+  box(-W, wo.x0, F, F + sk, D - st, D, { all: 'beam' });
+  box(wo.x1, dr.x0, F, F + sk, D - st, D, { all: 'beam' });
+  box(dr.x1, W, F, F + sk, D - st, D, { all: 'beam' });
   // corner boards
   for (const [cx, cz] of [[-W - T, D + T], [W + T, D + T], [-W - T, -D - T], [W + T, -D - T]]) {
     const sx = Math.sign(cx), sz = Math.sign(cz);
@@ -76,47 +103,50 @@ export function createHut(collision) {
     box(Math.min(cx - sx * 0.1, cx), Math.max(cx - sx * 0.1, cx), y0, Yt, Math.min(cz, cz + sz * 0.03), Math.max(cz, cz + sz * 0.03), { all: 'trim' });
   }
 
-  // Gables
+  // Gables (whitewashed inside, siding outside)
   const tanP = Math.tan(HUT.pitch);
   const ridgeUnder = Yt + (W + T) * tanP;
   const tri = [[X(-W - T), Yt], [X(W + T), Yt], [X(0), ridgeUnder]];
-  kit.prism(tri, Z(D), Z(D + T), { pz: 'siding', nz: 'trim', side: null });
-  kit.prism(tri, Z(-D - T), Z(-D), { nz: 'siding', pz: 'trim', side: null });
+  kit.prism(tri, Z(D), Z(D + T), { pz: 'siding', nz: 'panel', side: null });
+  kit.prism(tri, Z(-D - T), Z(-D), { nz: 'siding', pz: 'panel', side: null });
 
-  // Ceiling + beams
-  box(-W, W, Yt - 0.04, Yt, -D, D, { ny: 'ceiling', all: null });
-  for (const c of [-0.75, 0.75]) box(-W, W, Yt - 0.17, Yt - 0.04, c - 0.06, c + 0.06, { all: 'trim' });
+  // Exposed structure: tie beams across the room at the wall top, a ridge beam, a king post, a wall plate.
+  const beamH = 0.17, beamW = 0.13;
+  for (const c of ZONES.beams) box(-W, W, Yt - beamH, Yt + 0.02, c - beamW / 2, c + beamW / 2, { all: 'beam' });
+  box(-0.09, 0.09, ridgeUnder - 0.24, ridgeUnder, -D, D, { all: 'beam' });
+  box(-0.06, 0.06, Yt + 0.02, ridgeUnder - 0.24, -0.06, 0.06, { all: 'beam' });
+  for (const s of [-1, 1]) box(s > 0 ? W - 0.12 : -W, s > 0 ? W : -W + 0.12, Yt - 0.12, Yt, -D, D, { all: 'beam' });
 
-  // Roof: two thick thatch slabs, rafter boards underneath, a rounded ridge.
+  // Roof: two thick thatch slabs (plank ceiling on their underside), rafters underneath, a rounded ridge.
   const cosP = Math.cos(HUT.pitch), sinP = Math.sin(HUT.pitch);
-  const over = 0.55;
+  const over = 0.6;
   const sMax = (W + T + over) / cosP;
-  const rz0 = Z(-D - T - 0.45), rz1 = Z(PZ + 0.35);
+  const rz0 = Z(-D - T - 0.5), rz1 = Z(PZ + 0.4);
   for (const side of [1, -1]) {
     const m = new THREE.Matrix4().makeBasis(
       new THREE.Vector3(side * cosP, -sinP, 0),
       new THREE.Vector3(side * sinP, cosP, 0),
       new THREE.Vector3(0, 0, 1),
     ).setPosition(X(0), ridgeUnder, 0);
-    kit.box([-0.14, 0, rz0], [sMax, 0.24, rz1], { py: 'thatch', ny: 'rafter', px: 'thatch', pz: 'thatch', nz: 'thatch', nx: null }, m);
+    kit.box([-0.14, 0, rz0], [sMax, 0.26, rz1], { py: 'thatch', ny: 'ceiling', px: 'thatch', pz: 'thatch', nz: 'thatch', nx: null }, m);
     // thicker eave lip
-    kit.box([sMax - 0.55, 0.2, rz0 - 0.04], [sMax + 0.05, 0.34, rz1 + 0.04], { py: 'thatch', ny: 'thatch', px: 'thatch', pz: 'thatch', nz: 'thatch', nx: 'thatch' }, m);
-    // rafters visible from the porch
-    for (let z = rz0 + 0.3; z < rz1 - 0.1; z += 0.6) {
-      kit.box([0.1, -0.1, z - 0.035], [sMax - 0.05, 0, z + 0.035], { all: 'rafter' }, m);
+    kit.box([sMax - 0.6, 0.22, rz0 - 0.05], [sMax + 0.06, 0.38, rz1 + 0.05], { py: 'thatch', ny: 'thatch', px: 'thatch', pz: 'thatch', nz: 'thatch', nx: 'thatch' }, m);
+    // rafters
+    for (let z = rz0 + 0.3; z < rz1 - 0.1; z += 0.62) {
+      kit.box([0.1, -0.11, z - 0.04], [sMax - 0.05, 0, z + 0.04], { all: 'rafter' }, m);
     }
   }
   const ridgeLen = rz1 - rz0 + 0.1;
-  const ridgeGeo = new THREE.CylinderGeometry(0.2, 0.2, ridgeLen, 14, 1);
-  kit.geometry('thatch', ridgeGeo, new THREE.Matrix4().makeRotationX(Math.PI / 2).setPosition(X(0), ridgeUnder + 0.22, (rz0 + rz1) / 2), { planar: true });
+  const ridgeGeo = new THREE.CylinderGeometry(0.22, 0.22, ridgeLen, 14, 1);
+  kit.geometry('thatch', ridgeGeo, new THREE.Matrix4().makeRotationX(Math.PI / 2).setPosition(X(0), ridgeUnder + 0.24, (rz0 + rz1) / 2), { planar: true });
 
   // Porch posts and front beam (carry the roof)
-  for (const px of [-W - T + 0.07, W + T - 0.07]) {
-    box(px - 0.065, px + 0.065, F, Yt + 0.02, PZ - 0.14, PZ - 0.01, { all: 'post' });
-    collision.addBox({ minX: X(px - 0.07), maxX: X(px + 0.07), minZ: Z(PZ - 0.15), maxZ: Z(PZ), bottom: F, top: Yt });
+  for (const px of [-W - T + 0.08, W + T - 0.08]) {
+    box(px - 0.07, px + 0.07, F, Yt + 0.02, PZ - 0.15, PZ - 0.01, { all: 'post' });
+    collision.addBox({ minX: X(px - 0.08), maxX: X(px + 0.08), minZ: Z(PZ - 0.16), maxZ: Z(PZ), bottom: F, top: Yt });
   }
-  box(-W - T - 0.1, W + T + 0.1, Yt - 0.16, Yt + 0.02, PZ - 0.15, PZ, { all: 'post' });
-  for (const px of [-W - T + 0.07, W + T - 0.07]) box(px - 0.05, px + 0.05, Yt - 0.14, Yt, D + T, PZ - 0.14, { all: 'post' });
+  box(-W - T - 0.1, W + T + 0.1, Yt - 0.16, Yt + 0.02, PZ - 0.16, PZ, { all: 'post' });
+  for (const px of [-W - T + 0.08, W + T - 0.08]) box(px - 0.05, px + 0.05, Yt - 0.14, Yt, D + T, PZ - 0.15, { all: 'post' });
 
   // Railings (sides and front, gap for the steps)
   const railRun = (ax, az, bx, bz) => {
@@ -136,42 +166,60 @@ export function createHut(collision) {
     if (alongX) collision.addBox({ minX: X(a0), maxX: X(a1), minZ: Z(c - 0.05), maxZ: Z(c + 0.05), bottom: F, top: F + 0.9 });
     else collision.addBox({ minX: X(c - 0.05), maxX: X(c + 0.05), minZ: Z(a0), maxZ: Z(a1), bottom: F, top: F + 0.9 });
   };
-  railRun(-W - T + 0.05, D + T + 0.05, -W - T + 0.05, PZ - 0.16);
-  railRun(W + T - 0.05, D + T + 0.05, W + T - 0.05, PZ - 0.16);
+  railRun(-W - T + 0.05, D + T + 0.05, -W - T + 0.05, PZ - 0.17);
+  railRun(W + T - 0.05, D + T + 0.05, W + T - 0.05, PZ - 0.17);
   railRun(-W - T + 0.05, PZ - 0.06, sx0 - 0.02, PZ - 0.06);
   railRun(sx1 + 0.02, PZ - 0.06, W + T - 0.05, PZ - 0.06);
 
-  // Window and door casings, sills
-  const casing = (x0, x1, yb, yt, zOut, zIn) => {
-    for (const [za, zb] of [[zOut, zOut + 0.025], [zIn - 0.025, zIn]]) {
-      box(x0 - 0.09, x0, yb, yt + 0.09, za, zb, { all: 'trim' });
-      box(x1, x1 + 0.09, yb, yt + 0.09, za, zb, { all: 'trim' });
-      box(x0 - 0.09, x1 + 0.09, yt, yt + 0.09, za, zb, { all: 'trim' });
+  // Window and door casings (weathered outside, honey wood inside), sills
+  const casingX = (x0, x1, yb, yt, zOut, zIn, sOut) => {
+    for (const [za, zb, mat] of [[zOut, zOut + sOut * 0.025, 'trim'], [zIn - sOut * 0.025, zIn, 'beam']]) {
+      const z0 = Math.min(za, zb), z1 = Math.max(za, zb);
+      box(x0 - 0.09, x0, yb, yt + 0.09, z0, z1, { all: mat });
+      box(x1, x1 + 0.09, yb, yt + 0.09, z0, z1, { all: mat });
+      box(x0 - 0.09, x1 + 0.09, yt, yt + 0.09, z0, z1, { all: mat });
     }
   };
-  casing(wo.x0, wo.x1, F + wo.sill, F + wo.top, D + T, D);
-  box(wo.x0 - 0.13, wo.x1 + 0.13, F + wo.sill - 0.05, F + wo.sill, D - 0.06, D + T + 0.1, { all: 'trim' });
-  casing(dr.x0, dr.x1, F, F + dr.top, D + T, D);
-  // east window casing (in the x direction)
-  for (const [xa, xb] of [[W + T, W + T + 0.025], [W - 0.025, W]]) {
-    box(xa, xb, F + sw.sill, F + sw.top + 0.09, sw.z0 - 0.09, sw.z0, { all: 'trim' });
-    box(xa, xb, F + sw.sill, F + sw.top + 0.09, sw.z1, sw.z1 + 0.09, { all: 'trim' });
-    box(xa, xb, F + sw.top, F + sw.top + 0.09, sw.z0 - 0.09, sw.z1 + 0.09, { all: 'trim' });
+  casingX(wo.x0, wo.x1, F + wo.sill, F + wo.top, D + T, D, 1);
+  box(wo.x0 - 0.13, wo.x1 + 0.13, F + wo.sill - 0.05, F + wo.sill, D - 0.1, D + T + 0.1, { all: 'beam', pz: 'trim', ny: 'trim' });
+  // two slim mullions divide the big window into three lights
+  for (const k of [1, 2]) {
+    const mx = wo.x0 + ((wo.x1 - wo.x0) * k) / 3;
+    box(mx - 0.025, mx + 0.025, F + wo.sill, F + wo.top, D + 0.02, D + T - 0.02, { all: 'beam' });
   }
-  box(W - 0.06, W + T + 0.1, F + sw.sill - 0.05, F + sw.sill, sw.z0 - 0.12, sw.z1 + 0.12, { all: 'trim' });
+  casingX(dr.x0, dr.x1, F, F + dr.top, D + T, D, 1);
+  casingX(bw.x0, bw.x1, F + bw.sill, F + bw.top, -D - T, -D, -1);
+  box(bw.x0 - 0.1, bw.x1 + 0.1, F + bw.sill - 0.04, F + bw.sill, -D - T - 0.08, -D + 0.06, { all: 'beam', nz: 'trim', ny: 'trim' });
+  // east window casing (in the x direction)
+  for (const [xa, xb, mat] of [[W + T, W + T + 0.025, 'trim'], [W - 0.025, W, 'beam']]) {
+    box(xa, xb, F + sw.sill, F + sw.top + 0.09, sw.z0 - 0.09, sw.z0, { all: mat });
+    box(xa, xb, F + sw.sill, F + sw.top + 0.09, sw.z1, sw.z1 + 0.09, { all: mat });
+    box(xa, xb, F + sw.top, F + sw.top + 0.09, sw.z0 - 0.09, sw.z1 + 0.09, { all: mat });
+  }
+  box(W - 0.08, W + T + 0.1, F + sw.sill - 0.05, F + sw.sill, sw.z0 - 0.12, sw.z1 + 0.12, { all: 'beam', px: 'trim', ny: 'trim' });
+  // west window casing
+  for (const [xa, xb, mat] of [[-W - T - 0.025, -W - T, 'trim'], [-W, -W + 0.025, 'beam']]) {
+    box(xa, xb, F + ww.sill, F + ww.top + 0.09, ww.z0 - 0.09, ww.z0, { all: mat });
+    box(xa, xb, F + ww.sill, F + ww.top + 0.09, ww.z1, ww.z1 + 0.09, { all: mat });
+    box(xa, xb, F + ww.top, F + ww.top + 0.09, ww.z0 - 0.09, ww.z1 + 0.09, { all: mat });
+  }
+  box(-W - T - 0.1, -W + 0.1, F + ww.sill - 0.05, F + ww.sill, ww.z0 - 0.12, ww.z1 + 0.12, { all: 'beam', nx: 'trim', ny: 'trim' });
 
-  // Shutters (open, slightly off the wall)
+  // Shutters (open, slightly off the wall) on the side and back windows
   const shutter = (hx, hz, ang, w, yb, h) => {
-    const g = new THREE.BoxGeometry(w, h, 0.03).translate(w / 2, h / 2, 0);
+    const g = new THREE.BoxGeometry(Math.abs(w), h, 0.03).translate(w / 2, h / 2, 0);
     const m = new THREE.Matrix4().makeRotationY(ang).setPosition(X(hx), yb, Z(hz));
     kit.geometry('shutter', g, m);
   };
-  const ww = (wo.x1 - wo.x0) / 2, wh = wo.top - wo.sill;
-  shutter(wo.x0 - 0.1, D + T + 0.05, Math.PI + 0.22, ww, F + wo.sill, wh);
-  shutter(wo.x1 + 0.1, D + T + 0.05, -0.22, ww, F + wo.sill, wh);
   const sww = (sw.z1 - sw.z0) / 2, swh = sw.top - sw.sill;
   shutter(W + T + 0.05, sw.z0 - 0.1, Math.atan2(0.98, 0.2), sww, F + sw.sill, swh);
   shutter(W + T + 0.05, sw.z1 + 0.1, Math.atan2(-0.98, 0.2), sww, F + sw.sill, swh);
+  const wwh = (ww.z1 - ww.z0) / 2, wwt = ww.top - ww.sill;
+  shutter(-W - T - 0.05, ww.z0 - 0.1, Math.atan2(-0.98, 0.2), -wwh, F + ww.sill, wwt);
+  shutter(-W - T - 0.05, ww.z1 + 0.1, Math.atan2(0.98, 0.2), -wwh, F + ww.sill, wwt);
+  const bww = (bw.x1 - bw.x0) / 2, bwh = bw.top - bw.sill;
+  shutter(bw.x0 - 0.1, -D - T - 0.05, -0.22, -bww, F + bw.sill, bwh);
+  shutter(bw.x1 + 0.1, -D - T - 0.05, 0.22, bww, F + bw.sill, bwh);
 
   const group = kit.build(M);
   group.name = 'hut';
@@ -212,8 +260,9 @@ export function createHut(collision) {
     door,
     floorY: F,
     ceilingY: Yt,
+    ridgeY: ridgeUnder,
     interior: { minX: X(-W), maxX: X(W), minZ: Z(-D), maxZ: Z(D) },
     windowCenter: new THREE.Vector3(X((wo.x0 + wo.x1) / 2), F + (wo.sill + wo.top) / 2, Z(D + T / 2)),
-    porchLampPos: new THREE.Vector3(X((dr.x0 + dr.x1) / 2 - 0.75), Yt - 0.25, Z(D + T + 0.35)),
+    porchLampPos: new THREE.Vector3(X(dr.x0 - 0.35), Yt - 0.3, Z(D + T + 0.3)),
   };
 }

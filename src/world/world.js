@@ -12,6 +12,9 @@ import { createProps } from './props.js';
 import { createVegetation } from './vegetation.js';
 import { createWeather } from './weather.js';
 import { createControls } from './controls.js';
+import { createPost } from './post.js';
+import { createRoomEnvironment } from './roomenv.js';
+import { interiorMaterials } from './materials.js';
 import { QUALITY, onQualityChange } from './quality.js';
 import { START, HUT } from './layout.js';
 import { smoothstep, lerp } from './noise.js';
@@ -19,8 +22,8 @@ import { smoothstep, lerp } from './noise.js';
 export function createWorld(canvas) {
   const renderer = createRenderer(canvas);
   const scene = new THREE.Scene();
-  scene.environmentIntensity = 0.6;
-  const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.1, 9000);
+  scene.environmentIntensity = 0.5;
+  const camera = new THREE.PerspectiveCamera(66, window.innerWidth / window.innerHeight, 0.1, 9000);
 
   // Uniforms shared by several shaders (same objects, so one update reaches all).
   const shared = {
@@ -39,10 +42,12 @@ export function createWorld(canvas) {
 
   const sky = createSky({ renderer, scene });
   const terrain = createTerrain(shared);
+  terrain.mesh.renderOrder = 1; // after the hut/room/props, so hidden terrain fragments are depth-rejected
   scene.add(terrain.mesh);
   const water = createWater(shared, terrain);
   scene.add(water.mesh);
   const getWaterHeight = water.getWaterHeight;
+  water.setParams({ envGain: 0.78 }); // a little less sky reflection: more of the lagoon's own colour
 
   const collision = createCollision(terrain.heightAt);
   const hut = createHut(collision);
@@ -53,14 +58,14 @@ export function createWorld(canvas) {
   scene.add(props.group);
   const veg = createVegetation(shared, collision, terrain.heightAt);
   scene.add(veg.group);
-  const weather = createWeather({ ...hut.interior, minX: hut.interior.minX - 1.2, maxX: hut.interior.maxX + 1.2, minZ: hut.interior.minZ - 1.0, maxZ: hut.interior.maxZ + HUT.porchDepth + 0.6, top: hut.ceilingY + 1.8 });
+  const weather = createWeather({ ...hut.interior, minX: hut.interior.minX - 1.2, maxX: hut.interior.maxX + 1.2, minZ: hut.interior.minZ - 1.0, maxZ: hut.interior.maxZ + HUT.porchDepth + 0.6, top: hut.ridgeY + 0.5 });
   scene.add(weather.group);
 
   // Porch lantern (warm at night)
   const lanternMat = new THREE.MeshStandardMaterial({ color: 0x2c2620, emissive: new THREE.Color(1, 0.6, 0.28), emissiveIntensity: 0, roughness: 0.6 });
   const lantern = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 0.22, 10), lanternMat);
   lantern.position.copy(hut.porchLampPos);
-  const lanternLight = new THREE.PointLight(0xffa860, 0, 7, 2);
+  const lanternLight = new THREE.PointLight(0xffa860, 0, 9, 2);
   lanternLight.position.copy(hut.porchLampPos).add(new THREE.Vector3(0, -0.05, 0.05));
   scene.add(lantern, lanternLight);
 
@@ -71,13 +76,26 @@ export function createWorld(canvas) {
   const lookAtYaw = (fx, fz, tx, tz) => Math.atan2(-(tx - fx), -(tz - fz));
   controls.teleport(START.x, undefined, START.z, lookAtYaw(START.x, START.z, START.lookX, START.lookZ), START.pitch);
 
+  const post = createPost(renderer, scene, camera);
+
+  // Interior materials get a warm room environment instead of the sky (walls don't occlude IBL).
+  const roomEnv = createRoomEnvironment(renderer);
+  for (const m of interiorMaterials) { m.envMap = roomEnv.day; m.envMapIntensity = 1; }
+  let roomEnvIsNight = false;
+  const sunInfo = { dir: new THREE.Vector3(), color: new THREE.Color(), intensity: 0 };
+  const G = post.grade.uniforms;
+  const tmpV = new THREE.Vector3();
+
   onQualityChange(() => {
+    post.build();
     sky.setQuality();
     water.setDetail();
     room.setLampShadow(QUALITY.lampShadow);
+    room.setAreaLight(QUALITY.areaLight);
   });
 
-  const status = { inside: false, insideBlend: 0, sunAlt: 0, lampOn: false, dpr: 1 };
+  const startInside = (() => { const I = hut.interior; return START.x > I.minX && START.x < I.maxX && START.z > I.minZ && START.z < I.maxZ; })();
+  const status = { inside: startInside, insideBlend: startInside ? 1 : 0, sunAlt: 0, lampOn: false, dpr: 1 };
   const listeners = { inside: new Set() };
   let dprCap = 2;
 
@@ -85,10 +103,49 @@ export function createWorld(canvas) {
     dprCap = cap;
     resizeRenderer(renderer, camera, cap);
     status.dpr = renderer.getPixelRatio();
+    post.build();
   }
   resize();
 
   const skyColor = new THREE.Color();
+  const SAND_BOUNCE = new THREE.Color(1.25, 0.95, 0.68);
+
+  // Colour grade per time of day, weather and inside/outside: warm highlights; turquoise-leaning
+  // shadows outside, honey/amber inside; saturated noon, golden evenings, warm safe nights.
+  const v3 = (x, y, z) => new THREE.Vector3(x, y, z);
+  const GRADES = {
+    day: { sat: 1.24, contrast: 0.2, balance: v3(1.02, 1.0, 0.97), hi: v3(1.04, 1.0, 0.94), lo: v3(0.94, 1.03, 1.07), vig: 0.22 },
+    golden: { sat: 1.26, contrast: 0.2, balance: v3(1.08, 0.99, 0.88), hi: v3(1.06, 0.99, 0.9), lo: v3(0.95, 1.0, 1.06), vig: 0.26 },
+    night: { sat: 1.08, contrast: 0.14, balance: v3(0.98, 0.99, 1.04), hi: v3(1.08, 1.0, 0.88), lo: v3(0.94, 1.0, 1.1), vig: 0.3 },
+    inside: { sat: 1.2, contrast: 0.16, balance: v3(1.05, 1.0, 0.93), hi: v3(1.04, 1.0, 0.94), lo: v3(1.07, 1.0, 0.9), vig: 0.2 },
+    insideGolden: { sat: 1.24, contrast: 0.18, balance: v3(1.12, 0.99, 0.84), hi: v3(1.07, 0.99, 0.88), lo: v3(1.08, 0.99, 0.9), vig: 0.24 },
+    insideNight: { sat: 1.15, contrast: 0.14, balance: v3(1.06, 0.99, 0.9), hi: v3(1.06, 1.0, 0.9), lo: v3(1.04, 0.98, 0.96), vig: 0.28 },
+  };
+  const gTmp = { sat: 0, contrast: 0, balance: v3(), hi: v3(), lo: v3(), vig: 0 };
+  function mixGrade(out, a, b, t) {
+    out.sat = lerp(a.sat, b.sat, t); out.contrast = lerp(a.contrast, b.contrast, t); out.vig = lerp(a.vig, b.vig, t);
+    out.balance.copy(a.balance).lerp(b.balance, t); out.hi.copy(a.hi).lerp(b.hi, t); out.lo.copy(a.lo).lerp(b.lo, t);
+    return out;
+  }
+  const gOut = { sat: 0, contrast: 0, balance: v3(), hi: v3(), lo: v3(), vig: 0 };
+  const gIn = { sat: 0, contrast: 0, balance: v3(), hi: v3(), lo: v3(), vig: 0 };
+  function grade(S, look, insideBlend) {
+    const alt = S.sunDir.y;
+    const golden = smoothstep(0.35, 0.08, alt) * smoothstep(-0.1, 0.02, alt);
+    const night = 1 - S.dayLevel;
+    mixGrade(gOut, GRADES.day, GRADES.golden, golden);
+    mixGrade(gOut, gOut, GRADES.night, night);
+    mixGrade(gIn, GRADES.inside, GRADES.insideGolden, golden);
+    mixGrade(gIn, gIn, GRADES.insideNight, night);
+    mixGrade(gTmp, gOut, gIn, insideBlend);
+    const wet = look.cloud;
+    G.uSat.value = gTmp.sat * lerp(1, 0.88, wet);
+    G.uContrast.value = gTmp.contrast * lerp(1, 0.7, wet);
+    G.uBalance.value.copy(gTmp.balance);
+    G.uHighTint.value.copy(gTmp.hi);
+    G.uShadowTint.value.copy(gTmp.lo);
+    G.uVignette.value = gTmp.vig;
+  }
   let lastInputs = null;
 
   // inputs: { date, pos (skyPositions), look (lookFor), weather, forceEnv }
@@ -109,7 +166,7 @@ export function createWorld(canvas) {
     const lum = 0.2126 * hz[0] + 0.7152 * hz[1] + 0.0722 * hz[2];
     // irradiance proxy for the water's scattered light (sun on the surface + sky)
     const E = sky.sunLight.intensity * Math.max(S.keyDir.y, 0) * 0.85 + lum * 2.2 + 0.004;
-    shared.uScatterShallow.value.setRGB(0.006, 0.068, 0.095).multiplyScalar(E);
+    shared.uScatterShallow.value.setRGB(0.004, 0.08, 0.096).multiplyScalar(E);
     shared.uScatterDeep.value.setRGB(0.0025, 0.014, 0.036).multiplyScalar(E);
     shared.uCaustic.value = 0.2 * S.sunStrength;
     shared.uWet.value += ((look.rain > 0.5 ? 1 : 0) - shared.uWet.value) * Math.min(1, dt * 0.3);
@@ -126,40 +183,63 @@ export function createWorld(canvas) {
       for (const fn of listeners.inside) fn(inside);
     }
     status.insideBlend += ((inside ? 1 : 0) - status.insideBlend) * Math.min(1, dt * 1.5);
+    // a slightly wider view indoors
+    const fov = lerp(60, 66, status.insideBlend);
+    if (Math.abs(camera.fov - fov) > 0.01) { camera.fov = fov; camera.updateProjectionMatrix(); }
 
-    // Room light: lamp in the evening/night or dark weather; daylight through the openings
-    status.lampOn = S.dayLevel < 0.45 || (look.cloud > 0.8 && S.dayLevel < 0.7);
+    // Room light: lamps in the evening/night or dark weather; daylight through the openings; sun bounce.
+    status.lampOn = S.dayLevel < 0.78 || look.cloud > 0.8; // on as the sun sets (~3°), and on rainy days
     skyColor.setRGB(hz[0], hz[1], hz[2]).multiplyScalar(1 / Math.max(lum, 1e-4));
+    skyColor.lerp(SAND_BOUNCE, 0.35); // light coming in low through a window is partly bounced off warm sand
     const skyLevel = lum * 3.2 + S.sunStrength * Math.max(S.sunDir.y, 0) * 0.6;
-    const nearHut = Math.hypot(p.x - HUT.x, p.z - HUT.z) < 9;
-    room.update(dt, t, { skyColor, skyLevel, lampOn: status.lampOn, doorOpen: hut.door.openness, wind: look.wind, near: nearHut });
+    const nearHut = Math.hypot(p.x - HUT.x, p.z - HUT.z) < 40;
+    sunInfo.dir.copy(S.sunDir);
+    sunInfo.color.copy(S.sunColor);
+    sunInfo.intensity = S.sunDir.y > -0.02 ? sky.sunLight.intensity : 0;
+    room.update(dt, t, { skyColor, skyLevel, sun: sunInfo, lampOn: status.lampOn, doorOpen: hut.door.openness, wind: look.wind, near: nearHut });
     const night = 1 - S.dayLevel;
-    lanternMat.emissiveIntensity = status.lampOn ? 2.2 : 0;
-    lanternLight.intensity = status.lampOn ? 1.3 * night + 0.2 : 0;
+    lanternMat.emissiveIntensity = status.lampOn ? 3 : 0;
+    lanternLight.intensity = status.lampOn ? 5 * night + 0.5 : 0;
+
+    // Warm room environment: daylight fill by day (sky + sun coming in), lamp glow at night.
+    const sunIn = sunInfo.intensity * Math.max(smoothstep(0, 0.25, S.sunDir.z), 0.55 * smoothstep(0, 0.25, -S.sunDir.x)) * Math.max(S.sunDir.y, 0.1);
+    const dayFill = lum * 0.7 + sunIn * 0.06;
+    const lampFill = 0.32 * room.lampLevel;
+    const wantNight = dayFill < lampFill;
+    if (wantNight !== roomEnvIsNight) {
+      roomEnvIsNight = wantNight;
+      for (const m of interiorMaterials) m.envMap = wantNight ? roomEnv.night : roomEnv.day;
+    }
+    const envI = wantNight ? lampFill + dayFill * 0.5 : dayFill + lampFill * 0.5;
+    for (const m of interiorMaterials) m.envMapIntensity = envI;
 
     props.update(t);
     weather.update(dt, t, camera.position, look, Math.min(1.2, lum * 1.4 + 0.02), renderer.getPixelRatio());
 
-    // Exposure: eyes adapt indoors during the day
-    const indoorBoost = lerp(1, 1.85, smoothstep(0.1, 0.7, S.dayLevel)) ;
-    renderer.toneMappingExposure = S.exposure * lerp(1, indoorBoost, status.insideBlend);
+    // Exposure: eyes adapt a little indoors (the room carries its own warm fill)
+    // (at night the room is lamp-lit, so indoors uses a fixed, lower exposure: pools of warm light)
+    const indoorBoost = lerp(1.15, 1.25, smoothstep(0.1, 0.7, S.dayLevel));
+    const indoorExposure = lerp(0.85, S.exposure * indoorBoost, smoothstep(0.15, 0.6, S.dayLevel));
+    renderer.toneMappingExposure = lerp(S.exposure, indoorExposure, status.insideBlend);
+    grade(S, look, status.insideBlend);
     sky.follow(camera, new THREE.Vector3(p.x, p.feet, p.z), renderer.toneMappingExposure);
   }
 
   // Pre-compile both light setups (area lights on/off) so walking up to the hut doesn't hitch.
   function precompile() {
-    for (const on of [true, false]) {
-      room.areaLights.forEach((l) => (l.visible = on));
-      renderer.compile(scene, camera);
-    }
+    // compile against the HDR target so programs match what render() uses
+    renderer.setRenderTarget(post.sceneRT);
+    renderer.compile(scene, camera);
+    renderer.setRenderTarget(null);
   }
 
   function render() {
-    renderer.render(scene, camera);
+    renderer.info.reset();
+    post.render(shared.uTime.value);
   }
 
   return {
-    renderer, scene, camera, shared, sky, terrain, water, collision, hut, room, props, veg, weather, controls,
+    renderer, scene, camera, shared, post, sky, terrain, water, collision, hut, room, props, veg, weather, controls,
     status,
     update, render, resize, precompile,
     getGroundHeight: collision.groundHeight,

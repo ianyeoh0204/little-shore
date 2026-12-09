@@ -79,11 +79,11 @@ function toast(msg) {
 function showHint() {
   const h = $('hint');
   const touch = matchMedia('(pointer: coarse)').matches;
-  h.textContent = touch ? 'Drag to look · joystick on the left to walk · tap the ground to go there' : 'Drag to look · WASD / arrows to walk · Q/E to turn · Shift to jog · click the ground to go there';
+  h.textContent = touch ? 'Drag to look around · the left side of the screen walks' : 'Drag to look around · WASD or arrows to walk · click the floor to go there';
   h.hidden = false;
-  requestAnimationFrame(() => h.classList.add('show'));
-  const hide = () => { h.classList.remove('show'); setTimeout(() => (h.hidden = true), 900); };
-  setTimeout(hide, 6500);
+  setTimeout(() => h.classList.add('show'), 1200);
+  const hide = () => { h.classList.remove('show'); setTimeout(() => (h.hidden = true), 1600); };
+  setTimeout(hide, 7000);
 }
 $('enter').addEventListener('click', () => {
   try { ambience.start(); ambience.setIndoor(world.status.inside); } catch (e) { report('sound: ' + e.message); }
@@ -257,5 +257,20 @@ window.__debug = {
     frame(0.016, true);
   },
   frame,
+  // Let eased things (inside/outside blend, lamps, rain, wetness, look damping) settle: n frames of dt.
+  settle(n = 60, dt = 0.1) {
+    for (let i = 0; i < n; i++) frame(dt);
+    frame(0.016);
+  },
+  // Screenshot helper: time, weather, then stand at (x, z) facing (lookX, lookZ); y = feet height (optional).
+  view({ hour, weather = settings.weather, x, z, lookX, lookZ, pitch = -0.03, y } = {}) {
+    if (weather !== settings.weather) this.setWeather(weather);
+    if (hour !== undefined) this.setHour(hour);
+    const yaw = Math.atan2(-(lookX - x), -(lookZ - z));
+    world.controls.teleport(x, y, z, yaw, pitch);
+    this.settle();
+    const s = world.status;
+    return { inside: s.inside, sunAlt: +s.sunAlt.toFixed(1), lampOn: s.lampOn, exposure: +world.renderer.toneMappingExposure.toFixed(3) };
+  },
 };
 updateReadout();
