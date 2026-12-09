@@ -45,3 +45,15 @@ export function lookFor(date, weather = 'clear', loc = SEOUL) {
     phase: altDeg > 6 ? 'day' : altDeg > -1 ? 'golden hour' : altDeg > -8 ? 'twilight' : 'night',
   };
 }
+
+// Sun and moon positions for the 3D sky. SunCalc azimuth is measured from south, positive toward west.
+export function skyPositions(date, loc = SEOUL) {
+  const s = SunCalc.getPosition(date, loc.lat, loc.lng);
+  const m = SunCalc.getMoonPosition(date, loc.lat, loc.lng);
+  const ill = SunCalc.getMoonIllumination(date);
+  return {
+    sun: { azimuth: s.azimuth, altitude: s.altitude },
+    moon: { azimuth: m.azimuth, altitude: m.altitude },
+    moonFraction: ill.fraction,
+  };
+}

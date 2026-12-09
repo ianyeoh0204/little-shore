@@ -183,6 +183,48 @@ html, body {
 #testPanel .btn { margin: 6px 0; font-family: 'Gaegu', system-ui, sans-serif; }
 #readout { margin: 6px 0; white-space: pre-wrap; }
 
+/* First-entry controls hint */
+#hint {
+  position: fixed;
+  left: 50%;
+  bottom: calc(env(safe-area-inset-bottom) + 150px);
+  transform: translateX(-50%);
+  z-index: 6;
+  max-width: calc(100vw - 32px);
+  padding: 6px 16px;
+  border-radius: 999px;
+  background: rgba(29, 27, 43, .55);
+  color: #fff;
+  font-size: 19px;
+  text-align: center;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity .8s ease;
+}
+#hint.show { opacity: 1; }
+#hint[hidden] { display: none; }
+
+/* Touch joystick */
+#joy {
+  position: fixed;
+  width: 120px; height: 120px;
+  margin: -60px 0 0 -60px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, .55);
+  background: rgba(29, 27, 43, .18);
+  z-index: 4;
+  pointer-events: none;
+}
+#joy[hidden] { display: none; }
+#joy .knob {
+  position: absolute;
+  left: 50%; top: 50%;
+  width: 52px; height: 52px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, .7);
+  transform: translate(-50%, -50%);
+}
+
 #toast {
   position: fixed;
   left: 50%;

@@ -57,7 +57,7 @@
       <h1>Little Shore</h1>
       <p class="sub">A small island, just for you.</p>
       <button id="enter" class="btn">Step in</button>
-      <p class="hint">Sound on · drag to look around</p>
+      <p class="hint">Sound on · walk around, your hut is by the water</p>
     </div>
   </div>
 
@@ -107,26 +107,25 @@
       </select>
     </label>
     <label><input id="tEffects" type="checkbox" checked> Water and wind motion</label>
-    <label><input id="tPaint" type="checkbox" checked> Painterly filter (room)</label>
-    <label>Room detail
-      <select id="roomScale">
-        <option value="0.45">Low</option>
-        <option value="0.6">Medium</option>
-        <option value="0.8" selected>High</option>
+    <label>Quality
+      <select id="quality">
+        <option value="high" selected>High</option>
+        <option value="low">Low</option>
       </select>
     </label>
     <label>Resolution
       <select id="res">
         <option value="1">1×</option>
-        <option value="1.5" selected>1.5×</option>
-        <option value="2">2×</option>
+        <option value="1.5">1.5×</option>
+        <option value="2" selected>2×</option>
         <option value="3">Full</option>
       </select>
     </label>
     <label>Frame cap
       <select id="fps">
-        <option value="30" selected>30 fps</option>
-        <option value="60">60 fps</option>
+        <option value="30">30 fps</option>
+        <option value="60" selected>60 fps</option>
+        <option value="120">120 fps</option>
       </select>
     </label>
     <button id="tryFile" class="btn small">Test photo picker</button>
@@ -134,6 +133,7 @@
   </details>
 
   <div id="toast" hidden></div>
+  <div id="hint" hidden></div>
 
   <pre id="errors" hidden></pre>
 

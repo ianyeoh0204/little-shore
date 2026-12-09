@@ -1,0 +1,275 @@
+// Stage 1 ocean: radial mesh to the horizon, a few shared sine swells (CPU + GPU identical),
+// scrolling procedural detail normals, Fresnel sky reflection, sun glint, shore foam.
+// The seabed itself carries the underwater absorption (terrain.js); this surface adds reflection,
+// glints, foam and the opaque deep body where no seabed is drawn.
+// Public API (kept for Stage 3): createWater(shared, terrain) → { mesh, getWaterHeight(x,z), setParams({...}), update(t), setDetail() }
+import * as THREE from 'three';
+import { GLSL_NOISE, smoothstep, lerp, mulberry32 } from './noise.js';
+import { GLSL_WATER_OPTICS } from './terrain.js';
+import { QUALITY } from './quality.js';
+
+// Swells: direction (x,z), amplitude (m), wavelength (m). Deep-water dispersion gives speed.
+const WAVES = [
+  { dir: [0.8, 0.6], amp: 0.2, len: 36, phase: 0.0 },
+  { dir: [0.25, 1.0], amp: 0.11, len: 17, phase: 1.3 },
+  { dir: [-0.6, 0.8], amp: 0.055, len: 9.5, phase: 2.1 },
+  { dir: [0.95, -0.3], amp: 0.03, len: 5.2, phase: 4.0 },
+];
+for (const w of WAVES) {
+  const l = Math.hypot(...w.dir);
+  w.dir = [w.dir[0] / l, w.dir[1] / l];
+  w.k = (2 * Math.PI) / w.len;
+  w.omega = Math.sqrt(9.81 * w.k);
+}
+// Lagoon is calm; the open sea beyond the reef swells more.
+const waveMask = (r) => lerp(0.16, 1, smoothstep(95, 175, r));
+
+function radialGeometry(rings, segments, maxR = 7000) {
+  // r_i = a (e^{b i} - 1): first ring ~0.35 m, last ring maxR
+  let b = 0.02;
+  for (let it = 0; it < 60; it++) {
+    const a = 0.35 / (Math.exp(b) - 1);
+    const rN = a * (Math.exp(b * rings) - 1);
+    b *= rN > maxR ? 0.98 : 1.02;
+  }
+  const a = 0.35 / (Math.exp(b) - 1);
+  const pos = [0, 0, 0];
+  for (let i = 1; i <= rings; i++) {
+    const r = Math.min(maxR, a * (Math.exp(b * i) - 1));
+    for (let s = 0; s < segments; s++) {
+      const t = (s / segments) * Math.PI * 2;
+      pos.push(Math.cos(t) * r, 0, Math.sin(t) * r);
+    }
+  }
+  const idx = [];
+  for (let s = 0; s < segments; s++) idx.push(0, 1 + ((s + 1) % segments), 1 + s);
+  for (let i = 1; i < rings; i++) {
+    const r0 = 1 + (i - 1) * segments, r1 = 1 + i * segments;
+    for (let s = 0; s < segments; s++) {
+      const s1 = (s + 1) % segments;
+      idx.push(r0 + s, r0 + s1, r1 + s, r0 + s1, r1 + s1, r1 + s);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setIndex(idx);
+  g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), maxR);
+  return g;
+}
+
+// Tileable slope map (dh/du, dh/dv) from integer-frequency sines.
+function makeSlopeMap(size = 256, seed = 4) {
+  const rand = mulberry32(seed);
+  const comps = [];
+  for (let i = 0; i < 48; i++) {
+    const ang = rand() * Math.PI * 2;
+    const f = 1 + Math.floor(Math.pow(rand(), 1.6) * 14);
+    const m = Math.round(Math.cos(ang) * f), n = Math.round(Math.sin(ang) * f);
+    if (!m && !n) continue;
+    const mag = Math.hypot(m, n);
+    comps.push({ m, n, a: 1 / Math.pow(mag, 1.9), p: rand() * Math.PI * 2 });
+  }
+  const sx = new Float32Array(size * size), sz = new Float32Array(size * size);
+  let maxS = 0;
+  for (let j = 0; j < size; j++) {
+    for (let i = 0; i < size; i++) {
+      const u = i / size, v = j / size;
+      let dx = 0, dz = 0;
+      for (const c of comps) {
+        const ph = 2 * Math.PI * (c.m * u + c.n * v) + c.p;
+        const k = c.a * Math.cos(ph) * 2 * Math.PI;
+        dx += k * c.m; dz += k * c.n;
+      }
+      sx[j * size + i] = dx; sz[j * size + i] = dz;
+      maxS = Math.max(maxS, Math.abs(dx), Math.abs(dz));
+    }
+  }
+  const data = new Uint8Array(size * size * 4);
+  for (let i = 0; i < size * size; i++) {
+    data[i * 4] = Math.round((sx[i] / maxS * 0.5 + 0.5) * 255);
+    data[i * 4 + 1] = Math.round((sz[i] / maxS * 0.5 + 0.5) * 255);
+    data[i * 4 + 2] = 128;
+    data[i * 4 + 3] = 255;
+  }
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.anisotropy = 8;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+const vertexShader = /* glsl */ `
+uniform float uTime, uWaveScale;
+uniform vec4 uWaveA[4];   // dir.x, dir.z, amp, k
+uniform vec2 uWaveB[4];   // omega, phase
+varying vec3 vWPos;
+varying vec2 vGrad;
+void main() {
+  vec3 p = position;
+  float r = length(p.xz);
+  float m = mix(0.16, 1.0, smoothstep(95.0, 175.0, r)) * uWaveScale;
+  float h = 0.0;
+  vec2 g = vec2(0.0);
+  for (int i = 0; i < 4; i++) {
+    float ph = dot(uWaveA[i].xy, p.xz) * uWaveA[i].w - uWaveB[i].x * uTime + uWaveB[i].y;
+    h += uWaveA[i].z * sin(ph);
+    g += uWaveA[i].z * uWaveA[i].w * cos(ph) * uWaveA[i].xy;
+  }
+  p.y += h * m;
+  vGrad = g * m;
+  vec4 wp = modelMatrix * vec4(p, 1.0);
+  vWPos = wp.xyz;
+  gl_Position = projectionMatrix * viewMatrix * wp;
+}`;
+
+const fragmentShader = /* glsl */ `
+uniform float uTime, uDetail, uFoam, uWind, uExtent, uSpecVis, uEnvGain;
+uniform sampler2D uSlopeMap, uHeightTex;
+uniform samplerCube uEnv;
+uniform vec3 uSunDir, uSunColor;
+uniform vec3 fogColor;
+uniform float fogDensity;
+varying vec3 vWPos;
+varying vec2 vGrad;
+${GLSL_NOISE}
+${GLSL_WATER_OPTICS}
+vec2 slopeAt(vec2 p, float scale, vec2 vel) {
+  return texture2D(uSlopeMap, p / scale + vel * uTime).xy * 2.0 - 1.0;
+}
+void main() {
+  vec3 V = cameraPosition - vWPos;
+  float dist = length(V);
+  V /= dist;
+  vec2 uv = vWPos.xz / uExtent * 0.5 + 0.5;
+  float bed = texture2D(uHeightTex, clamp(uv, 0.0, 1.0)).r;
+  if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) bed = -60.0;
+  float depth = max(vWPos.y - bed, 0.0);
+
+  // Detail ripples: three scrolling layers; calmer in the very shallows; fade with distance.
+  float calm = mix(0.35, 1.0, smoothstep(0.0, 1.2, depth));
+  float fade = 1.0 / (1.0 + dist * 0.01);
+  vec2 s = slopeAt(vWPos.xz, 6.5, vec2(0.021, 0.013)) * 0.55
+         + slopeAt(vWPos.xz, 2.6, vec2(-0.03, 0.024)) * 0.35 * uDetail
+         + slopeAt(vWPos.xz, 21.0, vec2(0.007, -0.011)) * 0.5;
+  vec2 slope = vGrad + s * 0.16 * uWind * calm * mix(0.35, 1.0, fade);
+  vec3 N = normalize(vec3(-slope.x, 1.0, -slope.y));
+
+  float NdV = max(dot(N, V), 0.0);
+  float F = 0.02 + 0.98 * pow(1.0 - NdV, 5.0);
+  F = min(F, 0.9);
+  vec3 R = reflect(-V, N);
+  R.y = abs(R.y);
+  vec3 refl = textureLod(uEnv, R, 1.0 + 3.0 * (1.0 - fade)).rgb * uEnvGain;
+
+  // Sun (or moon) glint: tight core + soft sheen.
+  vec3 H = normalize(uSunDir + V);
+  float NdH = max(dot(N, H), 0.0);
+  vec3 spec = uSunColor * (pow(NdH, 1400.0) * 90.0 + pow(NdH, 160.0) * 1.2) * uSpecVis * step(0.0, uSunDir.y + 0.02);
+
+  // Deep body (only where the seabed falls away — terrain shades the shallow seabed itself).
+  float bodyA = smoothstep(16.0, 28.0, depth);
+  vec3 deep = lsScatter(depth);
+
+  // Shore foam: a soft lapping band at the waterline.
+  float lap = 0.06 * sin(uTime * 0.9 + vWPos.x * 0.15 + vWPos.z * 0.1) + 0.04 * sin(uTime * 1.7 + vWPos.z * 0.3);
+  float band = 1.0 - smoothstep(0.0, 0.22 + lap, depth);
+  float fn = lsNoise(vWPos.xz * 2.2 + vec2(uTime * 0.15, -uTime * 0.11)) * 0.6 + lsNoise(vWPos.xz * 7.0 - uTime * 0.2) * 0.4;
+  float foamA = band * smoothstep(0.35, 0.7, fn + band * 0.35) * uFoam;
+  vec3 skyAmb = textureLod(uEnv, vec3(0.0, 1.0, 0.0), 6.0).rgb;
+  vec3 foamCol = vec3(0.92, 0.94, 0.95) * (uSunColor * max(uSunDir.y, 0.0) * 0.32 + skyAmb * 1.2);
+
+  vec3 col = deep * bodyA * (1.0 - F) + refl * F + spec;
+  float a = 1.0 - (1.0 - F) * (1.0 - bodyA);
+  float specA = clamp(dot(spec, vec3(0.3, 0.5, 0.2)) * 0.6, 0.0, 1.0);
+  a = 1.0 - (1.0 - a) * (1.0 - specA);
+  col = mix(col, foamCol, foamA * 0.85);
+  a = mix(a, 1.0, foamA * 0.85);
+  a *= smoothstep(0.0, 0.035, depth);
+  // un-premultiply before tone mapping / sRGB encoding, normal alpha blending does the rest
+  gl_FragColor = vec4(col / max(a, 1e-3), a);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+  float fogF = 1.0 - exp(-fogDensity * fogDensity * dist * dist);
+  gl_FragColor.rgb = mix(gl_FragColor.rgb, fogColor, fogF);
+}`;
+
+export function createWater(shared, terrain) {
+  const uniforms = THREE.UniformsUtils.merge([THREE.UniformsLib.fog]);
+  Object.assign(uniforms, {
+    uTime: shared.uTime,
+    uSunDir: shared.uSunDir,
+    uSunColor: shared.uSunColor,
+    uWaterAbsorb: shared.uWaterAbsorb,
+    uScatterShallow: shared.uScatterShallow,
+    uScatterDeep: shared.uScatterDeep,
+    uWaveScale: { value: 1 },
+    uWaveA: { value: WAVES.map((w) => new THREE.Vector4(w.dir[0], w.dir[1], w.amp, w.k)) },
+    uWaveB: { value: WAVES.map((w) => new THREE.Vector2(w.omega, w.phase)) },
+    uDetail: { value: QUALITY.waterDetail },
+    uFoam: { value: 1 },
+    uWind: { value: 1 },
+    uSpecVis: { value: 1 },
+    uEnvGain: { value: 1 },
+    uExtent: { value: terrain.extent },
+    uSlopeMap: { value: makeSlopeMap() },
+    uHeightTex: { value: terrain.heightTex },
+    uEnv: { value: null },
+  });
+  const material = new THREE.ShaderMaterial({
+    name: 'Water',
+    uniforms,
+    vertexShader,
+    fragmentShader,
+    transparent: true,
+    depthWrite: false,
+    fog: true,
+  });
+  const mesh = new THREE.Mesh(radialGeometry(QUALITY.waterRings, QUALITY.waterSegments), material);
+  mesh.renderOrder = 1;
+  mesh.frustumCulled = false;
+  mesh.name = 'water';
+
+  // Base params (setParams, for later stages/tuning) multiplied by weather factors (setWeather, every frame).
+  const base = { waveScale: 1, wind: 1, foam: 1, detail: QUALITY.waterDetail, specular: 1, envGain: 1 };
+  const weather = { waveScale: 1, wind: 1, specular: 1 };
+  function apply() {
+    uniforms.uWaveScale.value = base.waveScale * weather.waveScale;
+    uniforms.uWind.value = base.wind * weather.wind;
+    uniforms.uSpecVis.value = base.specular * weather.specular;
+    uniforms.uFoam.value = base.foam;
+    uniforms.uDetail.value = base.detail;
+    uniforms.uEnvGain.value = base.envGain;
+  }
+  function getWaterHeight(x, z, t = shared.uTime.value) {
+    const m = waveMask(Math.hypot(x, z)) * uniforms.uWaveScale.value;
+    let h = 0;
+    for (const w of WAVES) h += w.amp * Math.sin((w.dir[0] * x + w.dir[1] * z) * w.k - w.omega * t + w.phase);
+    return h * m;
+  }
+
+  return {
+    mesh,
+    uniforms,
+    getWaterHeight,
+    // { waveScale, wind, foam, detail, specular, envGain } — persistent base values
+    setParams(p = {}) {
+      for (const k of Object.keys(base)) if (p[k] !== undefined) base[k] = p[k];
+      apply();
+    },
+    // weather multipliers, set by world.update each frame
+    setWeather(w = {}) {
+      Object.assign(weather, w);
+      apply();
+    },
+    setEnv(cubeTex) { uniforms.uEnv.value = cubeTex; },
+    setDetail() {
+      mesh.geometry.dispose();
+      mesh.geometry = radialGeometry(QUALITY.waterRings, QUALITY.waterSegments);
+      base.detail = QUALITY.waterDetail;
+      apply();
+    },
+  };
+}
