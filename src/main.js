@@ -1,8 +1,8 @@
-// Little Shore test: the living island outside, your room inside, walking between them,
-// and today's photo pinned to your wall.
+// Little Shore test: the living island outside (painting), your 3D room inside,
+// walking between them, and today's photo pinned to your wall.
 import * as THREE from 'three';
 import { createOutside } from './scene.js';
-import { createInside, SLOT_COUNT } from './room.js';
+import { createRoom3D } from './room3d.js';
 import { lookFor } from './time.js';
 import { Ambience } from './audio.js';
 import { startCamera, stopCamera, grabFrame, fileToCanvas } from './capture.js';
@@ -18,7 +18,7 @@ const settings = {
   hour: new Date().getHours() + new Date().getMinutes() / 60,
   weather: 'clear',
 };
-const status = { camera: 'not tried yet', fps: 0, look: { altDeg: 0, phase: '' } };
+const status = { camera: 'not tried yet', fps: 0, look: { altDeg: 0, phase: '' }, room: 'loading…' };
 
 function loadImage(src) {
   return new Promise((resolve, reject) => {
@@ -35,26 +35,33 @@ renderer.outputColorSpace = THREE.SRGBColorSpace;
 const ambience = new Ambience();
 
 const t0 = performance.now();
-const [outImg, inImg] = await Promise.all([loadImage('assets/outside.jpg'), loadImage('assets/inside.jpg')]);
-const places = { outside: createOutside(renderer, outImg), inside: createInside(renderer, inImg) };
+const outside = createOutside(renderer, await loadImage('assets/outside.jpg'));
 const loadMs = Math.round(performance.now() - t0);
-let insidePanned = false; // first time inside on a phone: lean toward the photo wall
+let room = null;
+const roomReady = createRoom3D(renderer, 'assets/room.glb').then((r) => {
+  room = r;
+  status.room = `ready in ${Math.round(performance.now() - t0)} ms`;
+  resize();
+  refreshLook();
+  refreshPhotos();
+  return r;
+}).catch((e) => { status.room = 'FAILED'; report('room: ' + e.message); });
 let where = 'outside';
 
-let photoCount = 0;
+let photoCount = loadPhotoURLs().length;
 async function refreshPhotos() {
   const urls = loadPhotoURLs();
   photoCount = urls.length;
-  places.inside.setPhotos(await urlsToImages(urls));
+  room?.setPhotos(await urlsToImages(urls));
 }
-refreshPhotos();
 
 // --- Sizing ---
 function resize() {
   const w = window.innerWidth, h = window.innerHeight;
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, settings.dprCap));
   renderer.setSize(w, h, false);
-  for (const p of Object.values(places)) p.resize(w, h, renderer.getPixelRatio());
+  outside.resize(w, h, renderer.getPixelRatio());
+  room?.resize(w, h, renderer.getPixelRatio());
 }
 window.addEventListener('resize', resize);
 resize();
@@ -68,27 +75,21 @@ function currentDate() {
 }
 const fmtTime = (d) => d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 const LABEL = { clear: 'Clear', cloudy: 'Cloudy', rain: 'Rain', snow: 'Snow' };
-const ROOM_NIGHT = [0.3, 0.25, 0.3]; // the room at night before the lamp adds its warmth
 
 function refreshLook() {
   const d = currentDate();
   const L = lookFor(d, settings.weather);
   status.look = L;
-  for (const p of Object.values(places)) {
-    const U = p.uniforms;
-    U.uGrade.value.set(...L.grade);
-    U.uLift.value.set(...L.lift);
-    U.uSat.value = L.sat;
-    U.uNight.value = L.night;
-    U.uCloud.value = L.cloud;
-    U.uRain.value = L.rain;
-    U.uSnow.value = L.snow;
-    U.uWind.value = L.wind;
-  }
-  const inG = L.grade.map((g, i) => g + (ROOM_NIGHT[i] - g) * L.night * 0.9);
-  const inL = L.lift.map((l) => l * (1 - L.night));
-  places.inside.uniforms.uInGrade.value.set(...inG);
-  places.inside.uniforms.uInLift.value.set(...inL);
+  const U = outside.uniforms;
+  U.uGrade.value.set(...L.grade);
+  U.uLift.value.set(...L.lift);
+  U.uSat.value = L.sat;
+  U.uNight.value = L.night;
+  U.uCloud.value = L.cloud;
+  U.uRain.value = L.rain;
+  U.uSnow.value = L.snow;
+  U.uWind.value = L.wind;
+  room?.setLook(L);
   ambience.setWeather(settings.weather);
   $('clock').textContent = `${fmtTime(d)} · ${LABEL[settings.weather]}`;
   if (settings.live) {
@@ -112,46 +113,57 @@ function toast(msg) {
 // --- Walking in and out ---
 const ease = (k) => k * k * (3 - 2 * k);
 let walk = null; // { to, t }
-function go(to) {
+async function go(to) {
   if (walk || where === to) return;
+  if (to === 'inside' && !room) {
+    toast('Opening the door…');
+    await roomReady;
+    if (!room) return;
+  }
+  if (to === 'inside') room.enterPose();
   walk = { to, t: 0 };
   ambience.setIndoor(to === 'inside');
 }
+// Returns what to draw this frame.
 function stepWalk(dt) {
-  if (!walk) return places[where];
+  if (!walk) return where;
   walk.t = Math.min(1, walk.t + dt / 1.5);
-  const fromP = places[where], toP = places[walk.to];
   const goingIn = walk.to === 'inside';
-  let p;
-  if (walk.t >= 0.5 && goingIn && !insidePanned) {
-    toP.setPan(toP.maxPan * 0.7);
-    insidePanned = true;
-  }
+  const O = outside.uniforms;
+  let show;
   if (walk.t < 0.5) {
-    // Move toward the door (or the window) and fade out.
     const k = ease(walk.t / 0.5);
-    p = fromP;
-    const c = goingIn ? fromP.door : fromP.window;
-    p.uniforms.uZoomC.value.set(c.x, c.y);
-    p.uniforms.uZoom.value = 1 + k * (goingIn ? 1.8 : 0.6);
-    p.uniforms.uFade.value = k;
+    if (goingIn) {
+      O.uZoomC.value.set(outside.door.x, outside.door.y);
+      O.uZoom.value = 1 + k * 1.8;
+      O.uFade.value = k;
+      show = 'outside';
+    } else {
+      room.setFade(k);
+      show = 'inside';
+    }
   } else {
-    // Arrive: settle from slightly close in, and fade in.
     const k = ease((walk.t - 0.5) / 0.5);
-    p = toP;
-    const c = goingIn ? { x: 0.5, y: 0.45 } : toP.door;
-    p.uniforms.uZoomC.value.set(c.x, c.y);
-    p.uniforms.uZoom.value = 1 + (1 - k) * (goingIn ? 0.12 : 0.3);
-    p.uniforms.uFade.value = 1 - k;
+    if (goingIn) {
+      room.setFade(1 - k);
+      show = 'inside';
+    } else {
+      O.uZoomC.value.set(outside.door.x, outside.door.y);
+      O.uZoom.value = 1 + (1 - k) * 0.3;
+      O.uFade.value = 1 - k;
+      show = 'outside';
+    }
   }
   if (walk.t >= 1) {
     where = walk.to;
     walk = null;
-    for (const q of Object.values(places)) { q.uniforms.uZoom.value = 1; q.uniforms.uFade.value = 0; }
+    O.uZoom.value = 1;
+    O.uFade.value = 0;
+    room?.setFade(0);
     $('goOut').hidden = where !== 'inside';
-    if (where === 'inside' && photoCount === 0) toast('Your wall is waiting for today\'s moment.');
+    if (where === 'inside') toast(photoCount ? 'Drag to look around · tap the floor to walk' : 'This is your room. Drag to look around.');
   }
-  return p;
+  return show;
 }
 $('goOut').addEventListener('click', () => go('outside'));
 
@@ -165,35 +177,44 @@ $('mute').addEventListener('click', () => {
   $('mute').classList.toggle('off', ambience.muted);
 });
 
-// --- Drag to look around, tap the door or the window ---
+// --- Input: outside pans the painting; inside moves through the room ---
 const parallax = { x: 0, y: 0, tx: 0, ty: 0 };
 let drag = null;
 canvas.addEventListener('pointerdown', (e) => {
-  drag = { startX: e.clientX, startY: e.clientY, pan: places[where].pan, moved: 0 };
   canvas.setPointerCapture(e.pointerId);
+  if (walk) return;
+  if (where === 'inside') { room.pointerDown(e); return; }
+  drag = { startX: e.clientX, startY: e.clientY, pan: outside.pan, moved: 0 };
 });
 canvas.addEventListener('pointermove', (e) => {
-  if (!drag || walk) return;
-  const w = window.innerWidth, h = window.innerHeight, p = places[where];
+  if (walk) return;
+  if (where === 'inside') { room.pointerMove(e); return; }
+  if (!drag) return;
+  const w = window.innerWidth, h = window.innerHeight;
   const dx = e.clientX - drag.startX, dy = e.clientY - drag.startY;
   drag.moved = Math.max(drag.moved, Math.hypot(dx, dy));
-  p.setPan(drag.pan - (dx / w) * p.uniforms.uScale.value.x);
+  outside.setPan(drag.pan - (dx / w) * outside.uniforms.uScale.value.x);
   parallax.tx = Math.max(-1, Math.min(1, dx / (w * 0.4)));
   parallax.ty = Math.max(-1, Math.min(1, -dy / (h * 0.4)));
 });
-const endDrag = (e) => {
+const endPointer = (e) => {
+  if (where === 'inside' && !walk) {
+    const action = room.pointerUp(e);
+    if (action === 'window' || action === 'door') go('outside');
+    return;
+  }
   if (!drag) return;
   if (drag.moved < 8 && !walk) {
-    const p = places[where].toImage(e.clientX, e.clientY, window.innerWidth, window.innerHeight);
-    if (where === 'outside' && places.outside.isDoor(p)) go('inside');
-    else if (where === 'inside' && places.inside.isWindow(p)) go('outside');
+    const p = outside.toImage(e.clientX, e.clientY, window.innerWidth, window.innerHeight);
+    if (outside.isDoor(p)) go('inside');
   }
   drag = null;
   parallax.tx = 0;
   parallax.ty = 0;
 };
-canvas.addEventListener('pointerup', endDrag);
-canvas.addEventListener('pointercancel', endDrag);
+canvas.addEventListener('pointerup', endPointer);
+canvas.addEventListener('pointercancel', endPointer);
+canvas.addEventListener('wheel', (e) => { if (where === 'inside' && !walk) { e.preventDefault(); room.wheel(e); } }, { passive: false });
 
 // --- Prompt ---
 const PROMPTS = ['Something you drank today', 'The sky right now', 'Anything in front of you', 'Something small', 'Something warm', 'Some light'];
@@ -212,12 +233,12 @@ function closeCapture() {
 async function pinPhoto(src) {
   const { list, saved } = addPhoto(src);
   photoCount = list.length;
-  places.inside.setPhotos(await urlsToImages(list));
-  places.inside.highlight(Math.min(list.length, SLOT_COUNT) - 1);
-  places.inside.setPan(places.inside.maxPan); // turn toward the wall so the new photo is in view
-  insidePanned = true;
+  await roomReady;
+  if (!room) return;
+  room.setPhotos(await urlsToImages(list));
   if (!saved) toast('Photo pinned, but this browser could not save it.');
-  if (where === 'outside') go('inside');
+  if (where === 'outside') await go('inside');
+  room.focusWall(Math.min(list.length, room.slotCount) - 1);
 }
 $('snap').addEventListener('click', async () => {
   $('captureView').hidden = false;
@@ -275,8 +296,11 @@ $('hour').addEventListener('input', (e) => {
 $('live').addEventListener('change', (e) => { settings.live = e.target.checked; refreshLook(); });
 $('weather').addEventListener('change', (e) => { settings.weather = e.target.value; refreshLook(); });
 $('tEffects').addEventListener('change', (e) => {
-  for (const p of Object.values(places)) p.uniforms.uEffects.value = e.target.checked ? 1 : 0;
+  outside.uniforms.uEffects.value = e.target.checked ? 1 : 0;
+  room?.setEffects(e.target.checked);
 });
+$('tPaint').addEventListener('change', (e) => room?.setQuality({ paintOn: e.target.checked }));
+$('roomScale').addEventListener('change', (e) => room?.setQuality({ renderScale: parseFloat(e.target.value) }));
 $('res').addEventListener('change', (e) => { settings.dprCap = parseFloat(e.target.value); resize(); });
 $('fps').addEventListener('change', (e) => (settings.fpsCap = parseInt(e.target.value, 10)));
 
@@ -284,9 +308,9 @@ const standalone = () => navigator.standalone === true || window.matchMedia('(di
 function updateReadout() {
   const pr = renderer.getPixelRatio();
   $('readout').textContent = [
-    `fps ${status.fps} (cap ${settings.fpsCap})`,
+    `fps ${status.fps} (cap ${settings.fpsCap}) · ${where}`,
     `res ${pr.toFixed(2)}× · ${canvas.width}×${canvas.height}`,
-    `paintings loaded in ${loadMs} ms`,
+    `island loaded in ${loadMs} ms · room ${status.room}`,
     `home screen app: ${standalone() ? 'yes' : 'no'}`,
     `camera: ${status.camera}`,
     `photos on wall: ${photoCount}`,
@@ -318,17 +342,20 @@ renderer.setAnimationLoop(() => {
   acc = 0;
   elapsed += step;
 
-  const p = stepWalk(step);
-  const idleX = Math.sin(elapsed * 0.15) * 0.25, idleY = Math.sin(elapsed * 0.11 + 1) * 0.2;
-  parallax.x += ((drag ? parallax.tx : idleX) - parallax.x) * Math.min(1, step * 4);
-  parallax.y += ((drag ? parallax.ty : idleY) - parallax.y) * Math.min(1, step * 4);
-  p.uniforms.uParallax.value.set(parallax.x, parallax.y);
-  p.uniforms.uTime.value = elapsed;
-  const hl = places.inside.uniforms.uHL;
-  if (hl.value > 0 && !walk) hl.value = Math.max(0, hl.value - step / 3);
-  p.render();
+  const show = stepWalk(step);
+  if (show === 'inside' && room) {
+    room.render(step, elapsed);
+  } else {
+    const idleX = Math.sin(elapsed * 0.15) * 0.25, idleY = Math.sin(elapsed * 0.11 + 1) * 0.2;
+    parallax.x += ((drag ? parallax.tx : idleX) - parallax.x) * Math.min(1, step * 4);
+    parallax.y += ((drag ? parallax.ty : idleY) - parallax.y) * Math.min(1, step * 4);
+    outside.uniforms.uParallax.value.set(parallax.x, parallax.y);
+    outside.uniforms.uTime.value = elapsed;
+    outside.render();
+  }
   frames++;
 });
 
 window.__booted = true;
+window.__debug = { go, room: () => room, settings }; // for testing only
 updateReadout();
