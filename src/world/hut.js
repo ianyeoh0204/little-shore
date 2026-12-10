@@ -4,9 +4,11 @@
 // vaulted plank ceiling with exposed tie beams, a ridge beam and a king post.
 // Everything in real metres; the same box list builds the walls and their colliders.
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { Kit } from './kit.js';
 import { HUT, ZONES } from './layout.js';
 import { getMaterials } from './materials.js';
+import { thatchFringeTexture } from './textures.js';
 
 export function createHut(collision) {
   const M = getMaterials();
@@ -223,6 +225,74 @@ export function createHut(collision) {
 
   const group = kit.build(M);
   group.name = 'hut';
+
+  // --- Soft stylised thatch: overlapping rows of straw fringe over the roof, a hanging fringe at the eaves
+  // and along the gable edges, and a plump ridge bundle. (The plank roof slabs stay underneath as the ceiling.)
+  {
+    const fringeTex = thatchFringeTexture();
+    const fringeMat = new THREE.MeshStandardMaterial({ map: fringeTex, alphaTest: 0.45, side: THREE.DoubleSide, roughness: 1 });
+    fringeMat.onBeforeCompile = (sh) => {
+      sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\nnormal = normalize(mix(normal, (viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz, 0.35));');
+    };
+    fringeMat.customProgramCacheKey = () => 'ls-thatch-fringe';
+    const geos = [];
+    const zLen = rz1 - rz0 + 0.24, zMid = (rz0 + rz1) / 2;
+    // a strip in roof-local space: x down the slope from s0 to s1, lifted `lift` above the slab, hanging `hang`
+    // below its own plane at the bottom (beyond `sEdge` it bends down like a real fringe)
+    function strip(m, s0, s1, lift, droop, uRepeat) {
+      const NX = 6, NZ = 40;
+      const g = new THREE.PlaneGeometry(1, 1, NZ, NX);
+      const P = g.attributes.position, UV = g.attributes.uv;
+      for (let i = 0; i < P.count; i++) {
+        const u = P.getX(i) + 0.5, v = P.getY(i) + 0.5; // u along the ridge, v: 1 top … 0 bottom
+        const sx = s0 + (1 - v) * (s1 - s0);
+        const beyond = Math.max(0, sx - sMax + 0.05);
+        const wav = 0.012 * Math.sin(u * zLen * 9 + s0 * 7);
+        const y = 0.26 + lift + wav - droop * (1 - v) * (1 - v) - beyond * 0.9;
+        P.setXYZ(i, sx, y, zMid - zLen / 2 + u * zLen);
+        UV.setXY(i, u * uRepeat, v);
+      }
+      g.applyMatrix4(m);
+      g.computeVertexNormals();
+      geos.push(g);
+    }
+    for (const side of [1, -1]) {
+      const m = new THREE.Matrix4().makeBasis(
+        new THREE.Vector3(side * cosP, -sinP, 0),
+        new THREE.Vector3(side * sinP, cosP, 0),
+        new THREE.Vector3(0, 0, 1),
+      ).setPosition(X(0), ridgeUnder, 0);
+      const rows = 6;
+      for (let r = 0; r < rows; r++) {
+        const s0 = (r / rows) * (sMax - 0.2) - 0.1;
+        strip(m, s0, s0 + 0.8, 0.05 + r * 0.02, 0.08, 7);
+      }
+      // the eave: a thick fringe that hangs over the edge
+      strip(m, sMax - 0.7, sMax + 0.2, 0.1, 0.05, 8);
+      strip(m, sMax - 0.45, sMax + 0.55, 0.16, 0.1, 9);
+    }
+    // gable edges: fringe hanging along both sloping edges at the front and back
+    for (const zEdge of [rz0 - 0.06, rz1 + 0.06]) {
+      for (const side of [1, -1]) {
+        const L = sMax + 0.2;
+        const g = new THREE.PlaneGeometry(1, 1, 24, 3);
+        const P = g.attributes.position, UV = g.attributes.uv;
+        for (let i = 0; i < P.count; i++) {
+          const u = P.getX(i) + 0.5, v = P.getY(i) + 0.5;
+          const sx = u * L;
+          const x = X(0) + side * sx * cosP, yTop = ridgeUnder + 0.36 - sx * sinP;
+          P.setXYZ(i, x, yTop - (1 - v) * 0.6, zEdge + (zEdge > 0 ? 1 : -1) * (1 - v) * 0.08);
+          UV.setXY(i, u * 4, v);
+        }
+        g.computeVertexNormals();
+        geos.push(g);
+      }
+    }
+    const fringe = new THREE.Mesh(mergeGeometries(geos), fringeMat);
+    fringe.castShadow = true; fringe.receiveShadow = true;
+    fringe.customDepthMaterial = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map: fringeTex, alphaTest: 0.45 });
+    group.add(fringe);
+  }
 
   // --- Door (its own pivot) ---
   const dk = new Kit();

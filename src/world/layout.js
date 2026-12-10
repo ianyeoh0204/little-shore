@@ -59,6 +59,11 @@ export const KARSTS = [
   { x: -470, z: 900, h: 140, r: 70, seed: 9 },
   { x: -1150, z: 640, h: 190, r: 105, seed: 13 },
   { x: 1500, z: 1250, h: 260, r: 150, seed: 11 },
+  // a far, pale row behind (layered silhouettes in the haze)
+  { x: -200, z: 1900, h: 230, r: 120, seed: 17, far: true },
+  { x: 650, z: 2300, h: 300, r: 160, seed: 19, far: true },
+  { x: -1500, z: 1700, h: 210, r: 130, seed: 23, far: true },
+  { x: 2300, z: 1900, h: 240, r: 150, seed: 29, far: true },
 ];
 
 export const PLAYER = { eye: 1.6, radius: 0.26, walk: 1.6, jog: 3.2, stepUp: 0.36, maxWade: 0.5 };

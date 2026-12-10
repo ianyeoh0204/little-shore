@@ -18,6 +18,10 @@ const PRESETS = {
     aoScale: 0.5,          // AO resolution relative to the drawing buffer
     bloom: true,           // soft bloom on the brightest highlights only
     fxaa: false,           // MSAA covers edges on High
+    grassDensity: 1,       // share of the instanced grass blades drawn
+    grassFar: 46,          // grass fades out by this distance (m)
+    fireflies: 260,
+    mist: true,            // layered sea mist toward the karsts
   },
   low: {
     shadowMapSize: 1024,
@@ -35,6 +39,10 @@ const PRESETS = {
     aoScale: 0.5,
     bloom: false,
     fxaa: true,
+    grassDensity: 0.35,
+    grassFar: 30,
+    fireflies: 90,
+    mist: false,
   },
 };
 

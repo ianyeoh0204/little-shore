@@ -12,9 +12,11 @@ import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.j
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
 import { Kit } from './kit.js';
+import { createDecor } from './decor.js';
+import { createGlow } from './glow.js';
 import { HUT, ZONES } from './layout.js';
 import { getMaterials, interior, patchFoliage } from './materials.js';
-import { quiltTexture, rugTexture, corkTexture, fabricTexture, leafClusterTexture, woodTexture, stripeTexture, pictureTexture } from './textures.js';
+import { quiltTexture, corkTexture, paperTexture, fabricTexture, leafClusterTexture, woodTexture, stripeTexture, pictureTexture } from './textures.js';
 import { mulberry32, smoothstep } from './noise.js';
 import { QUALITY } from './quality.js';
 
@@ -67,10 +69,21 @@ export function createRoom(collision, shared) {
   }
 
   const kit = new Kit();
+  // Cozy, soft furniture: every single-material box gets rounded edges (radius scaled to its size).
+  {
+    const hard = kit.box.bind(kit);
+    kit.box = (min, max, mats, m) => {
+      const keys = Object.keys(mats);
+      if (keys.length === 1 && keys[0] === 'all' && !m) {
+        const t = Math.min(max[0] - min[0], max[1] - min[1], max[2] - min[2]);
+        kit.rbox(mats.all, min, max, Math.min(0.018, t * 0.35));
+      } else hard(min, max, mats, m);
+    };
+  }
   kit.uvScale.set('furniture', 0.8);
   kit.uvScale.set('furnitureLight', 0.8);
   kit.uvScale.set('paint', 0.7);
-  const paint = mat({ map: woodTexture({ key: 'paintTeal', boards: 4, tone: [86, 184, 178], weather: 0.0, seed: 21, gap: 0.006 }), roughness: 0.6 });
+  const paint = mat({ map: woodTexture({ key: 'paintTeal', boards: 4, tone: [86, 184, 178], weather: 0.0, seed: 21, gap: 0.006, soft: 0.4 }), roughness: 0.6 });
   const kitMats = { ...M, paint };
 
   // shared bits
@@ -198,15 +211,6 @@ export function createRoom(collision, shared) {
     return { shadeMat, bulbMat, pos: new THREE.Vector3(x, y + 0.34 * scale, z) };
   }
   const bedLamp = tableLamp(BS.x0 + 0.17, bsTop, BS.z0 + 0.18, 0x48b3ad, C.cream, 0.9);
-  // books on the bedside table
-  {
-    const cols = [0xe8705a, 0xf2c45a, 0x4aa8b4];
-    cols.forEach((c, i) => {
-      const b = mesh(new THREE.BoxGeometry(0.16, 0.03, 0.22), ceramic(c, 0.7), BS.x1 - 0.12, bsTop + 0.015 + i * 0.03, BS.z1 - 0.15);
-      b.rotation.y = 0.2 - i * 0.18;
-    });
-  }
-
   // ================= Bookshelf (north wall) =================
   const SH = ZONES.shelf;
   const shelves = [0.06, 0.5, 0.93, 1.36, SH.top - 0.03];
@@ -215,42 +219,6 @@ export function createRoom(collision, shared) {
   kit.box([SH.x0, 0, SH.z0], [SH.x1, SH.top, SH.z0 + 0.015], { all: 'paint' });
   for (const y of shelves) kit.box([SH.x0 + 0.03, y - 0.03, SH.z0], [SH.x1 - 0.03, y, SH.z1], { all: 'furnitureLight' });
   solid(SH.x0, SH.x1, SH.z0, SH.z1, SH.top);
-  {
-    const rand = mulberry32(77);
-    const cols = [0xe8705a, 0x3fa9a6, 0xf2b84b, 0xf6ead0, 0x7cc0de, 0xf09a8c, 0x8cc49a, 0x2f7f9a, 0xd9564f, 0xf7d877, 0xb56a45];
-    const im = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), mat({ roughness: 0.7 }), 160);
-    const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3(), e = new THREE.Euler();
-    const c = new THREE.Color();
-    let n = 0;
-    for (let lv = 0; lv < 4; lv++) {
-      const yb = shelves[lv];
-      let x = SH.x0 + 0.04;
-      const gapAt = SH.x0 + 0.2 + rand() * 0.6;
-      while (x < SH.x1 - 0.08 && n < 160) {
-        if (Math.abs(x - gapAt) < 0.1) { x += 0.2; continue; } // room for little things
-        const bw = 0.022 + rand() * 0.03, bh = 0.2 + rand() * 0.15, bd = 0.17 + rand() * 0.07;
-        const lean = x > SH.x1 - 0.16 && rand() < 0.6 ? 0.25 : 0;
-        e.set(0, 0, -lean);
-        q.setFromEuler(e);
-        s.set(bw, bh, bd);
-        p.set(x + bw / 2 + Math.sin(lean) * bh / 2, yb + (bh / 2) * Math.cos(lean), SH.z0 + 0.02 + bd / 2);
-        m4.compose(p, q, s);
-        im.setMatrixAt(n, m4);
-        im.setColorAt(n, c.setHex(cols[Math.floor(rand() * cols.length)]).multiplyScalar(0.85 + rand() * 0.2));
-        n++;
-        x += bw + 0.002;
-        if (lean) break;
-      }
-      // a little object in the gap: shell, jar or a small pot
-      const k = lv % 3;
-      if (k === 0) mesh(new THREE.SphereGeometry(0.06, 14, 10).scale(1.2, 0.7, 1), ceramic(0xf4d9c4, 0.5), gapAt, yb + 0.04, SH.z0 + 0.15);
-      else if (k === 1) mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.12, 16), ceramic(0xf2c45a, 0.3), gapAt, yb + 0.06, SH.z0 + 0.15);
-      else mesh(new THREE.CylinderGeometry(0.06, 0.045, 0.09, 16), ceramic(0xd9795a, 0.8), gapAt, yb + 0.045, SH.z0 + 0.15);
-    }
-    im.count = n;
-    im.castShadow = im.receiveShadow = true;
-    root.add(im);
-  }
 
   // ================= Kitchen corner (north-east) =================
   const K = ZONES.kitchen;
@@ -389,11 +357,19 @@ export function createRoom(collision, shared) {
   photoGroup.rotation.y = -Math.PI / 2; // local +x → world +z, local +z → world -x (into the room)
   root.add(photoGroup);
   const paperMat = mat({ color: 0xfbf8f0, roughness: 0.85 });
-  const clipMat = mat({ color: 0xd8b07a, roughness: 0.7 });
-  const pinMat = mat({ color: 0xe8503a, roughness: 0.35 });
+  const clipMat = mat({ color: 0xe2c08e, roughness: 0.7 });
+  const twineMat = mat({ color: 0xc8a676, roughness: 1 });
+  const tackMat = mat({ color: 0xe8705a, roughness: 0.35 });
+  const decoMats = { flower: mat({ map: paperTexture('flower'), roughness: 0.85 }), sketch: mat({ map: paperTexture('sketch'), roughness: 0.85 }), postcard: mat({ map: paperTexture('postcard'), roughness: 0.7 }), leaf: mat({ map: paperTexture('leaf'), roughness: 0.85 }), shell: mat({ map: paperTexture('shell'), roughness: 0.85 }) };
   const paperGeo = new THREE.BoxGeometry(0.27, 0.32, 0.003);
   const photoGeo = new THREE.PlaneGeometry(0.236, 0.236);
-  const clipGeo = new THREE.BoxGeometry(0.022, 0.06, 0.016);
+  const decoGeo = new THREE.BoxGeometry(0.2, 0.25, 0.002);
+  // a little wooden clothes-peg: two jaws and a spring
+  const clipGeo = mergeGeometries([
+    new THREE.BoxGeometry(0.011, 0.058, 0.006).translate(0, 0, -0.0035),
+    new THREE.BoxGeometry(0.011, 0.058, 0.006).translate(0, 0, 0.0035),
+  ]);
+  const tackGeo = new THREE.SphereGeometry(0.011, 10, 8).scale(1, 1, 0.6);
   let photoTextures = [];
   const SLOTS = [];
   for (let r = 0; r < 2; r++) for (let c = 0; c < 5; c++) SLOTS.push([-0.68 + c * 0.34, 0.25 - r * 0.5]);
@@ -417,21 +393,72 @@ export function createRoom(collision, shared) {
     return out;
   }
 
+  // Corner keepsakes, always there (pinned, a little crooked): the board looks complete with or without photos.
+  {
+    const corner = new THREE.Group();
+    corner.position.copy(photoGroup.position);
+    corner.rotation.copy(photoGroup.rotation);
+    for (const [kind, x, y, rz, sc] of [['flower', -0.8, -0.4, 0.09, 0.85], ['postcard', 0.8, -0.42, -0.07, 0.8]]) {
+      const card = new THREE.Mesh(decoGeo, decoMats[kind]);
+      card.position.set(x, y, 0.0015);
+      card.rotation.z = rz;
+      card.scale.setScalar(sc);
+      card.castShadow = card.receiveShadow = true;
+      const tack = new THREE.Mesh(tackGeo, tackMat);
+      tack.position.set(0, 0.105, 0.006);
+      card.add(tack);
+      corner.add(card);
+    }
+    root.add(corner);
+  }
+
+  // A length of twine across the board at height y (gentle sag), with little nails at the ends.
+  function twine(y) {
+    const pts = [];
+    for (let i = 0; i <= 12; i++) { const t = i / 12; pts.push(new THREE.Vector3(-0.9 + 1.8 * t, y - 0.03 * Math.sin(Math.PI * t), 0.008)); }
+    const tube = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 48, 0.0025, 4), twineMat);
+    photoGroup.add(tube);
+    for (const x of [-0.9, 0.9]) { const n = new THREE.Mesh(tackGeo, clipMat); n.position.set(x, y, 0.006); n.scale.setScalar(0.6); photoGroup.add(n); }
+    return (x) => y - 0.03 * Math.sin(Math.PI * (x + 0.9) / 1.8); // the twine's height at x
+  }
+  // something hung from the twine by a peg: the item's top edge sits at the peg
+  function hang(item, x, lineY, halfH, tilt) {
+    const g = new THREE.Group();
+    g.position.set(x, lineY, 0.012);
+    g.rotation.z = tilt;
+    item.position.y = -halfH + 0.012;
+    g.add(item);
+    const clip = new THREE.Mesh(clipGeo, clipMat);
+    clip.position.set(0, 0, 0.004);
+    clip.castShadow = true;
+    g.add(clip);
+    photoGroup.add(g);
+    return g;
+  }
+
   function setPhotos(images) {
     for (const t of photoTextures) t.dispose();
     photoTextures = [];
     for (const pm of photoMats) pm.map = blankTex;
+    photoGroup.traverse((o) => { if (o.geometry && o.geometry.type === 'TubeGeometry') o.geometry.dispose(); });
     photoGroup.clear();
     const list = images.slice(-SLOTS.length);
     const rand = mulberry32(5);
     const lay = layoutFor(list.length);
+    // one twine per row of photos, just above their tops
+    const lines = new Map();
+    const lineFor = (sy, sc) => {
+      const y = +(sy + 0.16 * sc + 0.02).toFixed(3);
+      if (!lines.has(y)) lines.set(y, twine(y));
+      return lines.get(y);
+    };
     list.forEach((img, i) => {
       const newest = i === list.length - 1;
-      const g = new THREE.Group();
-      const [sx, sy, sc] = lay[i];
-      g.position.set(sx + (rand() - 0.5) * 0.03, sy + (rand() - 0.5) * 0.03, newest ? 0.008 : 0.002 + i * 0.0003);
-      g.rotation.z = (rand() - 0.5) * 0.12;
-      g.scale.setScalar(sc * (newest && list.length > 1 ? 1.1 : 1));
+      const [sx, sy, scBase] = lay[i];
+      const sc = scBase * (newest && list.length > 1 ? 1.08 : 1);
+      const at = lineFor(sy, scBase);
+      const item = new THREE.Group();
+      item.scale.setScalar(sc);
       const paper = new THREE.Mesh(paperGeo, paperMat);
       paper.castShadow = true;
       paper.receiveShadow = true;
@@ -445,20 +472,21 @@ export function createRoom(collision, shared) {
       const photo = new THREE.Mesh(photoGeo, pm);
       photo.position.set(0, 0.026, 0.0017);
       photo.receiveShadow = true;
-      g.add(paper, photo);
-      if (newest) {
-        const pin = new THREE.Mesh(new THREE.SphereGeometry(0.014, 12, 8), pinMat);
-        pin.position.set(0, 0.14, 0.014);
-        pin.castShadow = true;
-        g.add(pin);
-      } else {
-        const clip = new THREE.Mesh(clipGeo, clipMat);
-        clip.position.set(0, 0.155, 0.01);
-        clip.castShadow = true;
-        g.add(clip);
-      }
-      photoGroup.add(g);
+      item.add(paper, photo);
+      const x = sx + (rand() - 0.5) * 0.02;
+      const g = hang(item, x, at(x), 0.16 * sc, (rand() - 0.5) * 0.08);
+      g.position.z += newest ? 0.004 : i * 0.0003;
     });
+    // With an empty or nearly empty board, a few small paper keepsakes hang on the twine too.
+    const keep = list.length === 0 ? [['sketch', -0.48], ['leaf', 0.0], ['shell', 0.5]] : list.length <= 2 ? [['sketch', -0.72], ['shell', 0.72]] : [];
+    if (keep.length) {
+      const at = list.length ? [...lines.values()][0] : lineFor(0.02, 1.0);
+      for (const [kind, x] of keep) {
+        const card = new THREE.Mesh(decoGeo, decoMats[kind]);
+        card.castShadow = card.receiveShadow = true;
+        hang(card, x, at(x), 0.125, (rand() - 0.5) * 0.12);
+      }
+    }
   }
 
   // ================= Window seat (under the big sea window) =================
@@ -540,42 +568,10 @@ export function createRoom(collision, shared) {
   flowerPot(bw.x0 + 0.2, bw.sill, -D - 0.04, 13, flowerMats[2], 0.55); // herbs on the kitchen window sill
   mesh(new THREE.SphereGeometry(0.05, 14, 10).scale(1.3, 0.7, 1), ceramic(0xf7dcc8, 0.5), (wo.x0 + wo.x1) / 2 + 0.2, wo.sill + 0.03, D + 0.02); // a shell
 
-  // ================= Rug =================
-  const R = ZONES.rug;
-  const rugEdge = mat({ color: 0xd88a5a, roughness: 1 });
-  const rug = new THREE.Mesh(new THREE.CylinderGeometry(R.r, R.r, 0.014, 96), [rugEdge, mat({ map: rugTexture(), roughness: 1 }), rugEdge]);
-  rug.position.set(R.x, 0.007, R.z);
-  rug.receiveShadow = true;
-  root.add(rug);
+  // ================= The lived-in layer: books, kitchenware, candles, textiles, house plants =================
+  const decor = createDecor({ root, M, solid, circle, kit });
 
-  // ================= Plants =================
-  const basketGeo = new THREE.LatheGeometry([
-    new THREE.Vector2(0, 0), new THREE.Vector2(0.17, 0), new THREE.Vector2(0.21, 0.26), new THREE.Vector2(0.2, 0.28), new THREE.Vector2(0, 0.28),
-  ], 24);
-  function floorPlant(x, z, seed, height, spread) {
-    const g = new THREE.Group();
-    g.position.set(x, 0, z);
-    add(new THREE.Mesh(basketGeo, wicker), g);
-    const rand = mulberry32(seed);
-    const bigLeaf = leafy2(mat({ map: leafClusterTexture('bigLeaf' + seed, [60, 140, 64]), alphaTest: 0.45, side: THREE.DoubleSide, roughness: 0.6 }));
-    const card = new THREE.PlaneGeometry(0.55, 0.55);
-    for (let i = 0; i < 18; i++) {
-      const a = rand() * Math.PI * 2, t = rand();
-      const m = new THREE.Mesh(card, bigLeaf);
-      m.position.set(Math.cos(a) * spread * t, 0.3 + height * (0.25 + 0.75 * rand()), Math.sin(a) * spread * t);
-      m.rotation.set(-0.6 - rand() * 0.8, a, (rand() - 0.5) * 0.8);
-      m.scale.setScalar(0.6 + rand() * 0.5);
-      m.castShadow = true;
-      g.add(m);
-    }
-    mergeChildren(g);
-    root.add(g);
-    circle(x, z, 0.26, height + 0.3);
-  }
-  floorPlant(-W + 0.36, 1.58, 91, 0.75, 0.32);
-  floorPlant(W - 0.38, D - 0.42, 93, 1.25, 0.3);
-  flowerPot(SH.x1 - 0.2, SH.top, SH.z0 + 0.16, 17, flowerMats[1], 0.75); // on top of the bookshelf
-
+  // ================= Hanging plants =================
   function hangingPlant(x, z, hang, seed) {
     const g = new THREE.Group();
     const topY = HUT.height - 0.02;
@@ -601,23 +597,7 @@ export function createRoom(collision, shared) {
       rope.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), top.clone().sub(bot).normalize());
       swing.add(rope);
     }
-    const leaves = leafy(14, 0.2, 0.02, seed);
-    leaves.position.y = potY;
-    swing.add(leaves);
-    const rand = mulberry32(seed + 1);
-    for (let v = 0; v < 7; v++) {
-      const a = rand() * Math.PI * 2;
-      const len = 0.35 + rand() * 0.5;
-      for (let s = 0; s < 5; s++) {
-        const m = new THREE.Mesh(new THREE.PlaneGeometry(0.15, 0.15), leafMat);
-        const t = (s + 1) / 5;
-        m.position.set(Math.cos(a) * (0.12 + t * 0.06), potY + 0.1 - t * len, Math.sin(a) * (0.12 + t * 0.06));
-        m.rotation.set((rand() - 0.5) * 0.8, a + Math.PI / 2, (rand() - 0.5) * 0.8);
-        m.scale.setScalar(1 - t * 0.4);
-        swing.add(m);
-      }
-    }
-    mergeChildren(swing);
+    decor.hangingLeaves(swing, potY, seed);
     root.add(g);
     return swing;
   }
@@ -628,8 +608,26 @@ export function createRoom(collision, shared) {
     hangingPlant((bw.x0 + bw.x1) / 2, K.z0 + 0.42, 0.5, 47),
   ];
 
-  // ================= String lights along the beam nearest the window =================
+  // ================= String lights: swags along the beam nearest the window, and over the bed =================
   const stringBulbs = [];
+  const bulbMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+  stringBulbs.push(bulbMat);
+  const bulbSpots = [];
+  const wireMat = mat({ color: 0x3a3026, roughness: 0.8 });
+  const bulbGeo = new THREE.SphereGeometry(0.02, 10, 8).scale(1, 1.25, 1);
+  function stringLights(pts, n) {
+    const curve = new THREE.CatmullRomCurve3(pts);
+    add(new THREE.Mesh(new THREE.TubeGeometry(curve, pts.length * 8, 0.004, 4), wireMat));
+    const im = new THREE.InstancedMesh(bulbGeo, bulbMat, n);
+    const m4 = new THREE.Matrix4();
+    for (let i = 0; i < n; i++) {
+      const p = curve.getPointAt((i + 0.5) / n);
+      m4.makeTranslation(p.x, p.y - 0.025, p.z);
+      im.setMatrixAt(i, m4);
+      bulbSpots.push(new THREE.Vector3(p.x, p.y - 0.025, p.z));
+    }
+    root.add(im);
+  }
   {
     const beamZ = ZONES.beams[2] - 0.09, y0 = HUT.height - 0.19;
     const pts = [];
@@ -642,19 +640,22 @@ export function createRoom(collision, shared) {
         pts.push(new THREE.Vector3(xa + (xb - xa) * t, y0 - 0.32 * Math.sin(Math.PI * t), beamZ));
       }
     }
-    const curve = new THREE.CatmullRomCurve3(pts);
-    add(new THREE.Mesh(new THREE.TubeGeometry(curve, 160, 0.004, 4), mat({ color: 0x3a3026, roughness: 0.8 })));
-    const n = 26;
-    const bulbMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-    const im = new THREE.InstancedMesh(new THREE.SphereGeometry(0.022, 10, 8), bulbMat, n);
-    const m4 = new THREE.Matrix4();
-    for (let i = 0; i < n; i++) {
-      const p = curve.getPointAt((i + 0.5) / n);
-      m4.makeTranslation(p.x, p.y - 0.025, p.z);
-      im.setMatrixAt(i, m4);
+    stringLights(pts, 30);
+    // over the bed: draped in two shallow swags along the wall above the headboard
+    const bp = [];
+    for (let i = 0; i <= 16; i++) {
+      const t = i / 16;
+      bp.push(new THREE.Vector3(B.x0 + 0.05 + (B.x1 - B.x0 + 0.25) * t, 1.42 - 0.12 * Math.abs(Math.sin(t * Math.PI * 2)), -D + 0.03));
     }
-    root.add(im);
-    stringBulbs.push(bulbMat);
+    stringLights(bp, 18);
+    // along the top of the photo board
+    const PWz0 = ZONES.photoWall.z0, PWz1 = ZONES.photoWall.z1, PWy1 = ZONES.photoWall.y1;
+    const pp = [];
+    for (let i = 0; i <= 14; i++) {
+      const t = i / 14;
+      pp.push(new THREE.Vector3(W - 0.05, PWy1 + 0.03 - 0.07 * Math.abs(Math.sin(t * Math.PI * 3)), PWz0 - 0.02 + (PWz1 - PWz0 + 0.04) * t));
+    }
+    stringLights(pp, 16);
   }
 
   // ================= Curtains (vertex-animated sheer) at the big window =================
@@ -701,6 +702,11 @@ transformed.y += 0.02 * fr * uWind * gust;`);
     root.add(c);
   }
 
+  // Soft halos around the string bulbs and the lamp shades (evening only).
+  const bulbGlow = createGlow(bulbSpots, { size: 0.12, color: new THREE.Color(1, 0.62, 0.3) });
+  const lampGlow = createGlow([bedLamp.pos.clone().add(new THREE.Vector3(0, 0.02, 0)), deskLamp.pos.clone().add(new THREE.Vector3(0, 0.02, 0))], { size: 0.9, color: new THREE.Color(1, 0.66, 0.36) });
+  root.add(bulbGlow.points, lampGlow.points);
+
   const furniture = kit.build(kitMats);
   root.add(furniture);
   for (const o of furniture.children) { o.castShadow = true; o.receiveShadow = true; }
@@ -734,6 +740,7 @@ transformed.y += 0.02 * fr * uWind * gust;`);
   root.add(bedLight, deskLight, stringLight);
 
   const sunLocal = new THREE.Vector3();
+  const _warmBulb = new THREE.Color(1, 0.62, 0.3);
   const FLOOR_TINT = new THREE.Color(1.0, 0.72, 0.46);
   const wc = new THREE.Vector3((wo.x0 + wo.x1) / 2, (wo.sill + wo.top) / 2, D);
   const wwc = new THREE.Vector3(-W, (HUT.westWindow.sill + HUT.westWindow.top) / 2, (HUT.westWindow.z0 + HUT.westWindow.z1) / 2);
@@ -749,7 +756,7 @@ transformed.y += 0.02 * fr * uWind * gust;`);
     get lampLevel() { return lampLevel; },
     // skyColor/skyLevel: daylight at the openings; sun: { dir (world, toward the sun), color, intensity };
     // lampOn: bool; doorOpen: 0..1
-    update(dt, t, { skyColor, skyLevel, sun, lampOn, doorOpen, wind, near = true }) {
+    update(dt, t, { skyColor, skyLevel, sun, lampOn, doorOpen, wind, near = true, date = null, viewPx = 1600, fov = 66 }) {
       // lamps fade on/off gently, but the very first frame starts as it should be (no dark room on arrival)
       if (firstUpdate) { lampLevel = lampOn ? 1 : 0; firstUpdate = false; }
       lampLevel += ((lampOn ? 1 : 0) - lampLevel) * Math.min(1, dt * 2);
@@ -764,7 +771,10 @@ transformed.y += 0.02 * fr * uWind * gust;`);
         lp.shadeMat.emissiveIntensity = 1.4 * L;
         lp.bulbMat.color.setRGB(1, 0.72, 0.42).multiplyScalar(0.25 + 4 * L);
       }
-      for (const m of stringBulbs) m.color.setRGB(1, 0.62, 0.3).multiplyScalar(0.3 + 3.2 * L);
+      for (const m of stringBulbs) m.color.setRGB(1, 0.9, 0.74).lerp(_warmBulb, L).multiplyScalar(0.75 + 2.8 * L);
+      decor.update(dt, t, { lampLevel: L, date, viewPx, fov });
+      bulbGlow.update(t, 0.35 * L, viewPx, fov);
+      lampGlow.update(t, 0.22 * L, viewPx, fov);
 
       winLight.color.copy(skyColor);
       winLight.intensity = skyLevel;

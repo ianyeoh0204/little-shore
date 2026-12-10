@@ -62,7 +62,9 @@ void main() {
 }`;
 
 const gradeFrag = /* glsl */ `
-uniform sampler2D tScene, tAO, tBloom;
+#include <packing>
+uniform sampler2D tScene, tAO, tBloom, tDepth;
+uniform float uNear, uFar;
 uniform float uExposure, uAO, uBloom, uSat, uContrast, uVignette, uTime, uPivot, uDebug;
 uniform vec3 uBalance, uHighTint, uShadowTint;
 uniform vec2 uRes;
@@ -89,6 +91,9 @@ void main() {
   vec3 c = texture2D(tScene, vUv).rgb;
   #ifdef USE_AO
   float ao = texture2D(tAO, vUv).r;
+  // AO only near the viewer: far away (karsts, the horizon) depth precision turns it into speckle
+  float viewZ = -perspectiveDepthToViewZ(texture2D(tDepth, vUv).r, uNear, uFar);
+  ao = mix(ao, 1.0, smoothstep(35.0, 90.0, viewZ));
   c *= mix(1.0, ao, uAO);
   if (uDebug > 0.5) { gl_FragColor = vec4(vec3(ao), 1.0); return; }
   #endif
@@ -123,7 +128,7 @@ export function createPost(renderer, scene, camera) {
     uniforms, defines, vertexShader: quadVert, fragmentShader: frag, depthTest: false, depthWrite: false, toneMapped: false,
   });
   const grade = mk(gradeFrag, {
-    tScene: { value: null }, tAO: { value: null }, tBloom: { value: null },
+    tScene: { value: null }, tAO: { value: null }, tBloom: { value: null }, tDepth: { value: null }, uNear: { value: camera.near }, uFar: { value: camera.far },
     uExposure: { value: 1 }, uAO: { value: 1 }, uBloom: { value: 0.07 }, // sum of six blur levels: keep it subtle
     uSat: { value: 1 }, uContrast: { value: 0 }, uPivot: { value: 0.42 }, uVignette: { value: 0 }, uTime: { value: 0 }, uDebug: { value: 0 },
     uBalance: { value: new THREE.Vector3(1, 1, 1) },
@@ -230,6 +235,7 @@ export function createPost(renderer, scene, camera) {
       if (gtao) {
         gtao.render(renderer, null, sceneRT);
         grade.uniforms.tAO.value = gtao.pdRenderTarget.texture;
+        grade.uniforms.tDepth.value = sceneRT.depthTexture;
       }
       if (QUALITY.bloom) grade.uniforms.tBloom.value = bloomPass(exposure);
       grade.uniforms.tScene.value = sceneRT.texture;

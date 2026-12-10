@@ -1,9 +1,9 @@
 // Coconut palms (curved trunks, frond cards with canvas leaf alpha, wind sway incl. shadows)
 // and low tropical bushes. Stage 4 deepens this (ages, jungle, beach plants).
 import * as THREE from 'three';
-import { frondTexture, barkTexture, leafClusterTexture } from './textures.js';
+import { frondTexture, barkTexture, leafTexture } from './textures.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { mulberry32 } from './noise.js';
-import { Kit } from './kit.js';
 import { HUT, PIER } from './layout.js';
 import { patchFoliage } from './materials.js';
 
@@ -86,10 +86,10 @@ function crownGeometry(crown, rand, count, size) {
   const SEG = 14;
   for (let f = 0; f < count; f++) {
     const az = (f / count) * Math.PI * 2 + rand() * 0.4;
-    const tier = f % 3;
-    const el = [0.75, 0.32, -0.08][tier] + (rand() - 0.5) * 0.25;
-    const L = size * (0.85 + rand() * 0.3) * (tier === 0 ? 0.8 : 1);
-    const droop = (0.55 + rand() * 0.5) * (tier === 2 ? 1.3 : 1);
+    const tier = f % 4;
+    const el = [0.85, 0.45, 0.12, -0.2][tier] + (rand() - 0.5) * 0.22;
+    const L = size * (0.85 + rand() * 0.3) * (tier === 0 ? 0.7 : 1);
+    const droop = (0.6 + rand() * 0.5) * (tier >= 2 ? 1.35 : 1);
     const hd = new THREE.Vector3(Math.cos(az), 0, Math.sin(az));
     const side = new THREE.Vector3(-hd.z, 0, hd.x);
     const width = L * 0.34;
@@ -173,7 +173,7 @@ export function createVegetation(shared, collision, heightAt) {
     trunk.customDepthMaterial = barkDepth;
     trunk.castShadow = trunk.receiveShadow = true;
     const crownP = curve.getPoint(1);
-    const crown = new THREE.Mesh(crownGeometry(crownP, rand, 15 + Math.floor(rand() * 5), 3.6 + rand() * 0.8), frond);
+    const crown = new THREE.Mesh(crownGeometry(crownP, rand, 26 + Math.floor(rand() * 6), 3.5 + rand() * 0.8), frond);
     crown.customDepthMaterial = frondDepth;
     crown.castShadow = true;
     crown.receiveShadow = true;
@@ -194,14 +194,64 @@ export function createVegetation(shared, collision, heightAt) {
     collision.addCircle({ x, z, r: 0.26, bottom: y, top: y + h });
   });
 
-  // Bushes: clusters of leaf cards, merged into one static mesh.
-  const bushMat = new THREE.MeshStandardMaterial({ map: leafClusterTexture('bush', [96, 158, 58]), alphaTest: 0.45, side: THREE.DoubleSide, roughness: 0.75 });
-  bushMat.onBeforeCompile = (sh) => patchFoliage(sh, shared, 0.5);
-  bushMat.customProgramCacheKey = () => 'ls-bush';
-  const kit = new Kit();
-  const rand = mulberry32(555);
-  const card = new THREE.PlaneGeometry(1, 1);
+  // Tropical bushes: clumps of real leaf shapes (elephant ears, arching fountain leaves, round shrubs
+  // with coral flowers), merged into one mesh per leaf kind; tips sway in the wind on the GPU.
+  const leafKinds = {
+    heart: leafTexture('heart', [34, 96, 50], [118, 178, 86]),
+    long: leafTexture('long', [30, 92, 54], [132, 186, 92]),
+    round: leafTexture('round', [38, 104, 58], [110, 170, 84]),
+  };
+  const bushMats = {};
+  for (const [k, tex] of Object.entries(leafKinds)) {
+    const m = new THREE.MeshStandardMaterial({ map: tex, alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.7, vertexColors: true });
+    m.onBeforeCompile = (sh) => {
+      sh.uniforms.uTime = shared.uTime; sh.uniforms.uWind = shared.uWind; sh.uniforms.uWindDir = shared.uWindDir;
+      sh.vertexShader = sh.vertexShader
+        .replace('#include <common>', '#include <common>\nuniform float uTime, uWind;\nuniform vec2 uWindDir;\nattribute float aTip;')
+        .replace('#include <begin_vertex>', `#include <begin_vertex>
+{
+  float ph = dot(position.xz, vec2(0.37, 0.23));
+  float gust = 0.55 + 0.45 * sin(uTime * 0.55 - dot(position.xz, uWindDir) * 0.3);
+  float k = aTip * aTip * uWind;
+  transformed.xz += uWindDir * k * 0.06 * gust * (1.0 + 0.5 * sin(uTime * 2.2 + ph * 3.0));
+  transformed.y += k * 0.025 * sin(uTime * 3.1 + ph * 5.0);
+}`);
+      patchFoliage(sh, shared, 0.6);
+    };
+    m.customProgramCacheKey = () => 'ls-bush-' + k;
+    const depth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map: tex, alphaTest: 0.5 });
+    bushMats[k] = { m, depth, geos: [] };
+  }
+  const flowerMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6, vertexColors: true });
+  const flowerGeos = [];
+  // leaf card: base at the origin, tip at +y; arched and cupped; carries aTip (0 base … 1 tip)
+  function leafGeo(len, wid, arch, tint) {
+    const g = new THREE.PlaneGeometry(1, 1, 2, 4).translate(0, 0.5, 0);
+    const P = g.attributes.position;
+    const tip = new Float32Array(P.count), col = new Float32Array(P.count * 3);
+    for (let i = 0; i < P.count; i++) {
+      const x = P.getX(i), y = P.getY(i);
+      P.setXYZ(i, x * wid, y * len, (-arch * y * y + 0.15 * x * x) * len);
+      tip[i] = y;
+      const k = 0.75 + 0.25 * y;
+      col[i * 3] = tint[0] * k; col[i * 3 + 1] = tint[1] * k; col[i * 3 + 2] = tint[2] * k;
+    }
+    g.setAttribute('aTip', new THREE.BufferAttribute(tip, 1));
+    g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    g.computeVertexNormals();
+    return g;
+  }
   const tmp = new THREE.Object3D();
+  function placeLeaf(kind, x, y, z, yaw, tilt, len, wid, arch, tint) {
+    tmp.position.set(x, y, z);
+    tmp.rotation.set(tilt, yaw, 0, 'YXZ');
+    tmp.scale.set(1, 1, 1);
+    tmp.updateMatrix();
+    const g = leafGeo(len, wid, arch, tint);
+    g.applyMatrix4(tmp.matrix);
+    bushMats[kind].geos.push(g);
+  }
+  const rand = mulberry32(555);
   const avoid = (x, z) => {
     // keep paths clear: hut + porch + steps, the beach in front, the pier approach
     if (x > HUT.x - HUT.w / 2 - 0.8 && x < HUT.x + HUT.w / 2 + 0.8 && z > HUT.z - HUT.d / 2 - 0.8 && z < HUT.z + HUT.d / 2 + HUT.porchDepth + 1.5) return true;
@@ -209,8 +259,8 @@ export function createVegetation(shared, collision, heightAt) {
     return false;
   };
   const spots = [];
-  // ferny clumps at the hut's sides and back (like the reference)
-  for (const [dx, dz, sz] of [[-4.2, 3.8, 1.0], [-4.6, 0.0, 1.3], [4.3, 4.2, 0.9], [4.4, 0.2, 1.2], [-2.6, -3.8, 1.5], [1.2, -4.0, 1.3], [-6.8, 5.8, 0.9], [7.4, 4.0, 0.8]]) spots.push([HUT.x + dx, HUT.z + dz, sz]);
+  // clumps at the hut's sides and back (like the reference)
+  for (const [dx, dz, sz] of [[-4.2, 3.8, 1.5], [-4.6, 0.0, 1.9], [4.3, 4.2, 1.3], [4.4, 0.2, 1.8], [-2.6, -3.8, 2.0], [1.2, -4.0, 1.8], [-6.8, 5.8, 1.3], [7.4, 4.0, 1.2], [-4.4, -2.6, 1.7], [4.6, -2.8, 1.9], [-5.6, 2.0, 1.2], [5.8, 1.8, 1.1], [3.2, -5.0, 2.2], [-1.0, -5.4, 1.9]]) spots.push([HUT.x + dx, HUT.z + dz, sz, true]);
   for (let i = 0; i < 60; i++) {
     const a = rand() * Math.PI * 2, r = 3 + rand() * 13;
     const x = HUT.x + Math.cos(a) * r, z = HUT.z - 3 + Math.sin(a) * r * 0.8;
@@ -225,21 +275,83 @@ export function createVegetation(shared, collision, heightAt) {
     if (h < 1.4 || avoid(x, z)) continue;
     spots.push([x, z, 1.5 + rand() * 1.6]);
   }
-  for (const [x, z, s] of spots) {
-    const y = heightAt(x, z);
-    const n = 10 + Math.floor(s * 10);
-    for (let k = 0; k < n; k++) {
-      const a = rand() * Math.PI * 2, r = rand() * s * 0.6;
-      tmp.position.set(x + Math.cos(a) * r, y + 0.2 + rand() * s * 0.8, z + Math.sin(a) * r);
-      tmp.rotation.set((rand() - 0.5) * 1.4, rand() * Math.PI, (rand() - 0.5) * 0.9);
-      tmp.scale.setScalar(s * (0.6 + rand() * 0.5));
-      tmp.updateMatrix();
-      kit.geometry('bush', card, tmp.matrix);
+  const bushSpots = [];
+  const tints = [[1, 1, 1], [0.92, 1.02, 0.9], [1.06, 1.04, 0.86], [0.86, 0.96, 0.98]];
+  const tint0 = (r) => tints[Math.floor(r() * tints.length)];
+  for (const [x, z, sz, nearHut] of spots) {
+    const y = heightAt(x, z) - 0.05;
+    let type = rand();
+    if (nearHut && sz > 1.6 && rand() < 0.5) {
+      // banana plant: a soft trunk with big paddle leaves arching out from the top
+      const th = 1.2 + rand() * 0.8;
+      const stem = new THREE.CylinderGeometry(0.07, 0.11, th, 8).translate(x, y + th / 2, z);
+      const sc = new Float32Array(stem.attributes.position.count * 3).fill(0);
+      for (let i = 0; i < sc.length; i += 3) { sc[i] = 0.42; sc[i + 1] = 0.5; sc[i + 2] = 0.26; }
+      stem.setAttribute('color', new THREE.BufferAttribute(sc, 3));
+      flowerGeos.push(stem.toNonIndexed());
+      for (let k = 0; k < 8; k++) {
+        const yaw = (k / 8) * Math.PI * 2 + rand() * 0.5;
+        const len = 1.1 + rand() * 0.6;
+        placeLeaf('long', x, y + th - 0.05, z, yaw, 0.5 + rand() * 0.6, len, len * 0.42, 0.5, tint0(rand));
+      }
+      type = 0.2; // plus a skirt of elephant ears below
     }
-    if (s > 1.1) collision.addCircle({ x, z, r: s * 0.45, bottom: y, top: y + s });
+    const tint = tint0(rand);
+    if (type < 0.4) {
+      // elephant ears: big heart leaves on long stems, facing up and out
+      const n = 7 + Math.floor(sz * 5);
+      for (let k = 0; k < n; k++) {
+        const yaw = rand() * Math.PI * 2, r = rand() * 0.25 * sz;
+        const len = (0.45 + rand() * 0.35) * sz, wid = len * 0.8;
+        const h = (0.2 + rand() * 0.6) * sz;
+        placeLeaf('heart', x + Math.cos(yaw) * r, y + h, z + Math.sin(yaw) * r, yaw, 0.8 + rand() * 0.5, len, wid, 0.25, tint);
+      }
+    } else if (type < 0.58 && !nearHut) {
+      // fountain of long arching leaves
+      const n = 14 + Math.floor(sz * 10);
+      for (let k = 0; k < n; k++) {
+        const yaw = (k / n) * Math.PI * 2 + rand() * 0.4;
+        const len = (0.55 + rand() * 0.5) * sz;
+        placeLeaf('long', x + (rand() - 0.5) * 0.15, y + 0.05, z + (rand() - 0.5) * 0.15, yaw, 0.9 + rand() * 0.55, len, len * 0.5, 0.9, tint);
+      }
+    } else {
+      // round shrub: a dome of small leaves, with a few coral blossoms on top
+      const n = 40 + Math.floor(sz * 30);
+      const R = 0.55 * sz;
+      for (let k = 0; k < n; k++) {
+        const u = rand(), th = rand() * Math.PI * 2;
+        const el = Math.acos(1 - u * 1.1);
+        const px = x + Math.sin(el) * Math.cos(th) * R, pz = z + Math.sin(el) * Math.sin(th) * R, py = y + 0.15 + Math.cos(el) * R * 0.85;
+        placeLeaf('round', px, py, pz, th + Math.PI / 2 + (rand() - 0.5), el * 0.8 + rand() * 0.6, 0.2 + rand() * 0.1, 0.17, 0.2, tint);
+      }
+      const fc = [new THREE.Color(0.96, 0.38, 0.36), new THREE.Color(1.0, 0.6, 0.62), new THREE.Color(1.0, 0.85, 0.45)][Math.floor(rand() * 3)];
+      for (let k = 0; k < 6 + sz * 5; k++) {
+        const th = rand() * Math.PI * 2, el = rand() * 1.1;
+        const g = new THREE.IcosahedronGeometry(0.045, 0).scale(1, 0.55, 1);
+        g.translate(x + Math.sin(el) * Math.cos(th) * R * 1.02, y + 0.17 + Math.cos(el) * R * 0.87, z + Math.sin(el) * Math.sin(th) * R * 1.02);
+        const col = new Float32Array(g.attributes.position.count * 3);
+        for (let i = 0; i < col.length; i += 3) { col[i] = fc.r; col[i + 1] = fc.g; col[i + 2] = fc.b; }
+        g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+        flowerGeos.push(g);
+      }
+    }
+    bushSpots.push(new THREE.Vector3(x, y + 0.6 * sz, z));
+    // (the soft leafy clumps right by the hut only block at their core, leaving a path around the walls)
+    if (sz > 1.1) collision.addCircle({ x, z, r: sz * (nearHut ? 0.25 : 0.45), bottom: y, top: y + sz });
   }
-  const bushes = kit.build({ bush: bushMat });
-  group.add(bushes);
+  for (const { m, depth, geos } of Object.values(bushMats)) {
+    if (!geos.length) continue;
+    const mesh = new THREE.Mesh(mergeGeometries(geos), m);
+    mesh.customDepthMaterial = depth;
+    mesh.castShadow = mesh.receiveShadow = true;
+    group.add(mesh);
+  }
+  if (flowerGeos.length) {
+    const fm = new THREE.Mesh(mergeGeometries(flowerGeos.map((g) => (g.index ? g.toNonIndexed() : g))), flowerMat);
+    fm.castShadow = true;
+    group.add(fm);
+  }
 
-  return { group };
+  return { group, bushSpots };
+
 }

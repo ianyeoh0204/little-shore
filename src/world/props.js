@@ -19,7 +19,7 @@ function rockGeometry(seed, detail = 4) {
     const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
     const n = fbm3(v3, x * 1.3 + o, y * 1.3, z * 1.3 - o, 5);
     const ridge = Math.abs(fbm3(v3, x * 3 + o, y * 3 + 2, z * 3, 3));
-    let r = 1 + n * 0.42 - ridge * 0.12;
+    let r = 1 + n * 0.28 - ridge * 0.05; // soft, rounded (stylised)
     let yy = y * r;
     if (yy < -0.35) yy = -0.35 + (yy + 0.35) * 0.3; // flattened bottom
     p.setXYZ(i, x * r, yy, z * r);
@@ -45,8 +45,8 @@ float rn1 = lsFbm(vRW.xz * 1.7 + vRW.y * 0.9);
 float rn2 = lsNoise(vRW.xz * 9.0 + vRW.y * 6.0);
 vec3 rc = mix(vec3(0.56, 0.48, 0.38), vec3(0.4, 0.34, 0.28), rn1) * (0.82 + 0.3 * rn2);
 rc = mix(rc, vec3(0.5, 0.42, 0.32), smoothstep(0.55, 0.8, rn1) * 0.4);
-float moss = smoothstep(0.35, 0.85, vRN.y + (rn1 - 0.5) * 0.7) * smoothstep(0.25, 0.7, vRW.y) * uMoss;
-rc = mix(rc, mix(vec3(0.2, 0.3, 0.06), vec3(0.36, 0.42, 0.1), rn2), moss);
+float moss = smoothstep(0.3, 0.7, vRN.y + (rn1 - 0.5) * 0.5) * smoothstep(0.2, 0.6, vRW.y) * uMoss;
+rc = mix(rc, mix(vec3(0.16, 0.3, 0.08), vec3(0.32, 0.46, 0.14), rn2 * 0.6 + 0.2), moss);
 float wetBand = 1.0 - smoothstep(0.05, 0.45, vRW.y);
 rc *= mix(1.0, 0.55, wetBand);
 rc = mix(rc, vec3(0.1, 0.11, 0.06), (1.0 - smoothstep(-0.6, 0.0, vRW.y)) * 0.6);
@@ -161,7 +161,7 @@ function makeBoat(M) {
 // Each island is a cluster of tower "lobes": sheer, fluted limestone walls with horizontal strata and
 // ledges, a tidal notch at the waterline, and a rounded, bumpy cap of jungle.
 function karstLobe(r, h, seed) {
-  const RINGS = 64, SIDES = 80;
+  const RINGS = 44, SIDES = 56;
   const pos = [], hgt = [], idx = [];
   const o = seed * 3.7;
   const strata = 5 + (seed % 4);
@@ -186,7 +186,7 @@ function karstLobe(r, h, seed) {
         prof *= Math.sqrt(Math.max(0, 1 - u * u));
         yN = cap + (t - cap) * 0.6;
       }
-      const rr = r * prof * (1 + n1 * 0.5 + flute * 0.14);
+      const rr = r * prof * (1 + n1 * 0.45 + flute * 0.05); // soft, rounded silhouettes (stylised)
       let y = yN * h - 6;
       if (t > cap) y += h * 0.02 * fbm3(v3, ca * 4 + o, 3.3, sa * 4, 3) * Math.min(1, (t - cap) * 10); // canopy bumps
       pos.push(ca * rr, y, sa * rr);
@@ -239,22 +239,33 @@ function karstMaterial() {
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>\nvarying float vH; varying vec3 vKW; varying vec3 vKN;\n${GLSL_NOISE}`)
       .replace('#include <map_fragment>', `
-float kn = lsFbm(vec2(vKW.x + vKW.z, vKW.y * 0.4) * 0.03);
-float streak = lsNoise(vec2((vKW.x - vKW.z) * 0.09, vKW.y * 0.008)) * 0.7 + lsNoise(vec2((vKW.x + vKW.z) * 0.3, vKW.y * 0.02)) * 0.3;
-// warm limestone: cream-grey with orange iron stains and dark rain streaks
-vec3 lime = mix(vec3(0.5, 0.45, 0.38), vec3(0.62, 0.5, 0.37), kn);
-lime = mix(lime, vec3(0.74, 0.5, 0.3), smoothstep(0.55, 0.8, streak) * 0.55);
-lime = mix(lime, vec3(0.2, 0.2, 0.19), smoothstep(0.2, 0.0, streak) * 0.75);
+float kn = lsFbm(vec2(vKW.x + vKW.z, vKW.y * 0.4) * 0.02);
+float streak = lsNoise(vec2((vKW.x - vKW.z) * 0.05, vKW.y * 0.006));
+// soft stylised limestone: warm lilac-grey with a gentle peach wash (few, broad streaks)
+vec3 lime = mix(vec3(0.52, 0.47, 0.46), vec3(0.62, 0.54, 0.48), kn);
+lime = mix(lime, vec3(0.7, 0.55, 0.42), smoothstep(0.6, 0.85, streak) * 0.35);
+lime = mix(lime, vec3(0.34, 0.33, 0.36), smoothstep(0.25, 0.05, streak) * 0.4);
 // jungle: on the cap, on ledges, and clinging in patches
 float ledge = smoothstep(0.45, 0.75, vKN.y + kn * 0.3);
-float cap = smoothstep(0.7, 0.86, vH + kn * 0.12);
-float cling = smoothstep(0.55, 0.75, lsFbm(vKW.xy * 0.05 + vKW.zy * 0.05)) * step(0.1, vH) * 0.85;
-float green = clamp(max(max(ledge, cap), cling), 0.0, 1.0);
-vec3 jungle = mix(vec3(0.1, 0.2, 0.05), vec3(0.2, 0.32, 0.08), lsNoise(vKW.xz * 0.15 + vKW.y * 0.1));
+float cap = smoothstep(0.6, 0.76, vH + kn * 0.12);
+float cling = smoothstep(0.6, 0.8, lsFbm(vKW.xy * 0.012 + vKW.zy * 0.012)) * step(0.15, vH) * 0.7;
+float green = clamp(max(max(ledge * 0.6, cap), cling), 0.0, 1.0);
+vec3 jungle = mix(vec3(0.1, 0.28, 0.1), vec3(0.22, 0.44, 0.14), lsNoise(vKW.xz * 0.08 + vKW.y * 0.05));
 vec3 kc = mix(lime, jungle, green);
 // wet, dark base at the waterline
-kc *= mix(0.45, 1.0, smoothstep(0.0, 0.06, vH));
-diffuseColor.rgb *= kc;`);
+kc *= mix(0.55, 1.0, smoothstep(0.0, 0.06, vH));
+diffuseColor.rgb *= kc;`)
+      // aerial perspective: distant karsts fade into the sea haze as soft layered silhouettes
+      .replace('#include <fog_fragment>', `#include <fog_fragment>
+#ifdef USE_FOG
+{
+  float kd = length(vKW.xz - cameraPosition.xz);
+  float haze = smoothstep(500.0, 2800.0, kd) * 0.72;
+  // the haze is thicker low down (sea mist at the karsts' feet)
+  haze = min(0.92, haze + (1.0 - smoothstep(0.0, 60.0, vKW.y)) * 0.2);
+  gl_FragColor.rgb = mix(gl_FragColor.rgb, fogColor * 1.05, haze);
+}
+#endif`);
   };
   m.customProgramCacheKey = () => 'ls-karst';
   return m;
@@ -385,6 +396,58 @@ export function createProps(shared, collision, heightAt, getWaterHeight) {
     br.rotation.set(0.5, rot, 0.9);
     br.castShadow = true;
     group.add(br);
+  }
+
+  // --- Shells and little starfish along the beach (instanced, two meshes) ---
+  {
+    const shellGeo = new THREE.SphereGeometry(1, 10, 6, 0, Math.PI * 2, 0, Math.PI / 2);
+    { // ribbed scallop: radial ridges
+      const P = shellGeo.attributes.position;
+      for (let i = 0; i < P.count; i++) {
+        const x = P.getX(i), z = P.getZ(i), y = P.getY(i);
+        const a = Math.atan2(z, x);
+        const k = 1 + 0.08 * Math.abs(Math.sin(a * 6)) * (1 - y);
+        P.setXYZ(i, x * k, y * 0.45, z * k * (z > 0 ? 1.0 : 0.85));
+      }
+      shellGeo.computeVertexNormals();
+    }
+    const star = new THREE.Shape();
+    for (let i = 0; i < 10; i++) { const a = (i / 10) * Math.PI * 2, r = i % 2 ? 0.4 : 1; star[i ? 'lineTo' : 'moveTo'](Math.cos(a) * r, Math.sin(a) * r); }
+    const starGeo = new THREE.ExtrudeGeometry(star, { depth: 0.15, bevelEnabled: true, bevelThickness: 0.12, bevelSize: 0.12, bevelSegments: 2 }).rotateX(-Math.PI / 2);
+    const shellMat = new THREE.MeshStandardMaterial({ roughness: 0.45 });
+    const N = 140, NS = 14;
+    const shells = new THREE.InstancedMesh(shellGeo, shellMat, N);
+    const stars = new THREE.InstancedMesh(starGeo, new THREE.MeshStandardMaterial({ roughness: 0.8 }), NS);
+    const srand = mulberry32(4242);
+    const cols = [0xf6e6d2, 0xf4cdb8, 0xfbefe2, 0xe9b89c, 0xf2d6c0, 0xd9a3a0];
+    const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), pv = new THREE.Vector3(), sv = new THREE.Vector3();
+    let n = 0, ns = 0, tries = 0;
+    while ((n < N || ns < NS) && tries++ < 20000) {
+      const a = srand() * Math.PI * 2, r = 11 + srand() * 12;
+      const x = Math.cos(a) * r, z = Math.sin(a) * r;
+      const h = heightAt(x, z);
+      if (h < -0.05 || h > 0.9) continue; // the tide line and lower beach
+      if (Math.abs(x - PIER.x) < 1.2 && z > PIER.z0 - 1) continue;
+      if (n < N) {
+        const sz = 0.025 + srand() * 0.035;
+        e.set((srand() - 0.5) * 0.3, srand() * 6.28, (srand() - 0.5) * 0.3);
+        m4.compose(pv.set(x, h - 0.003, z), q.setFromEuler(e), sv.set(sz, sz, sz * 1.1));
+        shells.setMatrixAt(n, m4);
+        shells.setColorAt(n, new THREE.Color(cols[Math.floor(srand() * cols.length)]));
+        n++;
+      } else {
+        const sz = 0.05 + srand() * 0.03;
+        e.set(0, srand() * 6.28, 0);
+        m4.compose(pv.set(x, h + 0.005, z), q.setFromEuler(e), sv.set(sz, sz, sz));
+        stars.setMatrixAt(ns, m4);
+        stars.setColorAt(ns, new THREE.Color([0xf08a5a, 0xe86a5a, 0xf4b060][ns % 3]));
+        ns++;
+      }
+    }
+    shells.count = n; stars.count = ns;
+    shells.computeBoundingSphere(); stars.computeBoundingSphere();
+    shells.receiveShadow = stars.receiveShadow = true;
+    group.add(shells, stars);
   }
 
   // --- Karst islands on the horizon ---

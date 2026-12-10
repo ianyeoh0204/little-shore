@@ -10,13 +10,17 @@ import { createHut } from './hut.js';
 import { createRoom } from './room.js';
 import { createProps } from './props.js';
 import { createVegetation } from './vegetation.js';
+import { createMeadow } from './meadow.js';
+import { createNightLights } from './nightlights.js';
+import { createMist } from './mist.js';
 import { createWeather } from './weather.js';
 import { createControls } from './controls.js';
+import { createStroll } from './stroll.js';
 import { createPost } from './post.js';
 import { createRoomEnvironment } from './roomenv.js';
 import { interiorMaterials } from './materials.js';
 import { QUALITY, onQualityChange } from './quality.js';
-import { START, HUT } from './layout.js';
+import { START, HUT, PIER } from './layout.js';
 import { smoothstep, lerp } from './noise.js';
 
 export function createWorld(canvas) {
@@ -38,6 +42,7 @@ export function createWorld(canvas) {
     uCaustic: { value: 1 },
     uWet: { value: 0 },
     uMoss: { value: 1 },
+    uFoot: { value: [new THREE.Vector2(), new THREE.Vector2(), new THREE.Vector2(), new THREE.Vector2()] },
   };
 
   const sky = createSky({ renderer, scene });
@@ -56,23 +61,32 @@ export function createWorld(canvas) {
   scene.add(room.group);
   const props = createProps(shared, collision, terrain.heightAt, getWaterHeight);
   scene.add(props.group);
+  { // footprints in the sand: down the steps, across the beach, to the pier (props.js has placed the pier by now)
+    const doorX = HUT.x + (HUT.door.x0 + HUT.door.x1) / 2, porchEdge = HUT.z + HUT.d / 2 + HUT.wall + HUT.porchDepth;
+    const f = shared.uFoot.value;
+    f[0].set(doorX, porchEdge + 0.7); f[1].set(doorX + 0.3, porchEdge + 2.6); f[2].set(PIER.x - 2.0, PIER.z0 - 2.2); f[3].set(PIER.x - 0.2, PIER.z0 + 0.2);
+  }
   const veg = createVegetation(shared, collision, terrain.heightAt);
   scene.add(veg.group);
+  const meadow = createMeadow(shared, terrain.heightAt, { avoidRocks: collision.circles.filter((c) => c.r > 0.35).map((c) => ({ x: c.x, z: c.z, r: c.r + 0.1 })) });
+  scene.add(meadow.group);
   const weather = createWeather({ ...hut.interior, minX: hut.interior.minX - 1.2, maxX: hut.interior.maxX + 1.2, minZ: hut.interior.minZ - 1.0, maxZ: hut.interior.maxZ + HUT.porchDepth + 0.6, top: hut.ridgeY + 0.5 });
   scene.add(weather.group);
 
-  // Porch lantern (warm at night)
-  const lanternMat = new THREE.MeshStandardMaterial({ color: 0x2c2620, emissive: new THREE.Color(1, 0.6, 0.28), emissiveIntensity: 0, roughness: 0.6 });
-  const lantern = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 0.22, 10), lanternMat);
-  lantern.position.copy(hut.porchLampPos);
+  // Porch lantern light (the lantern itself, festoon bulbs, path lanterns, sea lanterns and fireflies are in nightlights.js)
   const lanternLight = new THREE.PointLight(0xffa860, 0, 9, 2);
   lanternLight.position.copy(hut.porchLampPos).add(new THREE.Vector3(0, -0.05, 0.05));
-  scene.add(lantern, lanternLight);
+  scene.add(lanternLight);
+  const nightLights = createNightLights({ hut, heightAt: terrain.heightAt, getWaterHeight, collision, bushSpots: veg.bushSpots });
+  scene.add(nightLights.group);
+  const mist = createMist();
+  scene.add(mist.group);
 
   const controls = createControls({
     camera, canvas, collision, getWaterHeight,
     raycastTargets: () => [hut.group, room.group, props.pier],
   });
+  const stroll = createStroll(controls, canvas);
   const lookAtYaw = (fx, fz, tx, tz) => Math.atan2(-(tx - fx), -(tz - fz));
   controls.teleport(START.x, undefined, START.z, lookAtYaw(START.x, START.z, START.lookX, START.lookZ), START.pitch);
 
@@ -173,6 +187,7 @@ export function createWorld(canvas) {
     water.setWeather({ waveScale: lerp(1, 1.6, look.cloud), wind: 0.8 + 0.25 * look.wind, specular: 1 - 0.85 * look.cloud });
 
     // Player, door, inside/outside
+    stroll.update(dt);
     controls.update(dt);
     const p = controls.state;
     hut.door.update(dt, t, p.x, p.z);
@@ -188,7 +203,7 @@ export function createWorld(canvas) {
     if (Math.abs(camera.fov - fov) > 0.01) { camera.fov = fov; camera.updateProjectionMatrix(); }
 
     // Room light: lamps in the evening/night or dark weather; daylight through the openings; sun bounce.
-    status.lampOn = S.dayLevel < 0.78 || look.cloud > 0.8; // on as the sun sets (~3°), and on rainy days
+    status.lampOn = S.sunAlt < (7 * Math.PI) / 180 || look.cloud > 0.8; // on in the golden hour (sun below ~7°), and on rainy days
     skyColor.setRGB(hz[0], hz[1], hz[2]).multiplyScalar(1 / Math.max(lum, 1e-4));
     skyColor.lerp(SAND_BOUNCE, 0.35); // light coming in low through a window is partly bounced off warm sand
     const skyLevel = lum * 3.2 + S.sunStrength * Math.max(S.sunDir.y, 0) * 0.6;
@@ -196,10 +211,10 @@ export function createWorld(canvas) {
     sunInfo.dir.copy(S.sunDir);
     sunInfo.color.copy(S.sunColor);
     sunInfo.intensity = S.sunDir.y > -0.02 ? sky.sunLight.intensity : 0;
-    room.update(dt, t, { skyColor, skyLevel, sun: sunInfo, lampOn: status.lampOn, doorOpen: hut.door.openness, wind: look.wind, near: nearHut });
+    room.update(dt, t, { skyColor, skyLevel, sun: sunInfo, lampOn: status.lampOn, doorOpen: hut.door.openness, wind: look.wind, near: nearHut, date: inputs.date, viewPx: renderer.domElement.height, fov: camera.fov });
     const night = 1 - S.dayLevel;
-    lanternMat.emissiveIntensity = status.lampOn ? 3 : 0;
-    lanternLight.intensity = status.lampOn ? 5 * night + 0.5 : 0;
+    lanternLight.intensity = (5 * night + 0.5) * room.lampLevel;
+    nightLights.update(t, { lamps: room.lampLevel, night, rain: look.rain, windowLight: room.lampLevel, inside: status.insideBlend, cam: camera, viewPx: renderer.domElement.height, fov: camera.fov });
 
     // Warm room environment: daylight fill by day (sky + sun coming in), lamp glow at night.
     const sunIn = sunInfo.intensity * Math.max(smoothstep(0, 0.25, S.sunDir.z), 0.55 * smoothstep(0, 0.25, -S.sunDir.x)) * Math.max(S.sunDir.y, 0.1);
@@ -214,6 +229,7 @@ export function createWorld(canvas) {
     for (const m of interiorMaterials) m.envMapIntensity = envI;
 
     props.update(t);
+    meadow.update(night);
     weather.update(dt, t, camera.position, look, Math.min(1.2, lum * 1.4 + 0.02), renderer.getPixelRatio());
 
     // Exposure: eyes adapt a little indoors (the room carries its own warm fill)
@@ -222,7 +238,11 @@ export function createWorld(canvas) {
     const indoorExposure = lerp(0.85, S.exposure * indoorBoost, smoothstep(0.15, 0.6, S.dayLevel));
     renderer.toneMappingExposure = lerp(S.exposure, indoorExposure, status.insideBlend);
     grade(S, look, status.insideBlend);
+    // softer, wider glow in the evening; the night sky lifted when seen from the lamp-lit room
+    G.uBloom.value = lerp(0.06, 0.13, smoothstep(0.2, 0.9, night));
+    sky.uniforms.uViewBoost.value = lerp(1, renderer.toneMappingExposure > 1e-3 ? Math.min(2.2, S.exposure / renderer.toneMappingExposure) : 1, night * status.insideBlend);
     sky.follow(camera, new THREE.Vector3(p.x, p.feet, p.z), renderer.toneMappingExposure);
+    mist.update(t, camera.position, sky.fog.color, 0.8 + 0.4 * look.cloud);
   }
 
   // Pre-compile both light setups (area lights on/off) so walking up to the hut doesn't hitch.
@@ -239,7 +259,7 @@ export function createWorld(canvas) {
   }
 
   return {
-    renderer, scene, camera, shared, post, sky, terrain, water, collision, hut, room, props, veg, weather, controls,
+    renderer, scene, camera, shared, post, sky, terrain, water, collision, hut, room, props, veg, meadow, weather, controls, stroll,
     status,
     update, render, resize, precompile,
     getGroundHeight: collision.groundHeight,

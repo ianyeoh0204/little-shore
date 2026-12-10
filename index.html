@@ -53,11 +53,20 @@
 
   <!-- Intro: the tap that steps in also unlocks sound -->
   <div id="intro" class="overlay">
-    <div class="card">
+    <div class="card glass">
+      <p class="eyebrow">작은 바닷가</p>
       <h1>Little Shore</h1>
-      <p class="sub">A small island, just for you.</p>
-      <button id="enter" class="btn">Step in</button>
-      <p class="hint">Sound on · you’re home — look around, step outside whenever you like</p>
+      <p class="sub">A small island, and a warm little room by the sea.</p>
+      <ul class="keys" aria-label="How to move">
+        <li><span class="kbd">WASD</span> walk</li>
+        <li><span class="kbd">drag</span> look</li>
+        <li><span class="kbd">Stroll</span> a slow walk around</li>
+      </ul>
+      <div class="actions">
+        <button id="enter" class="btn glass-btn primary">Step in</button>
+        <button id="enterStroll" class="btn glass-btn">Step in &amp; stroll</button>
+      </div>
+      <p class="hint">Sound on — waves, wind, a little rain sometimes.</p>
     </div>
   </div>
 
@@ -73,10 +82,16 @@
 
   <div id="bottom">
     <button id="prompt" class="chip prompt" aria-label="Today's prompt. Tap for a different one.">Something you drank today</button>
+    <div class="bottom-row">
+    <button id="stroll" class="chip stroll" aria-pressed="false" title="A slow walk around the island and back home">
+      <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M3 17c3-1 4-5 7-5s4 4 7 4 3-2 4-3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="10" cy="7" r="2" fill="currentColor"/></svg>
+      <span>Stroll</span>
+    </button>
     <button id="snap" class="btn">
       <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/><circle cx="12" cy="13" r="3.5" fill="none" stroke="currentColor" stroke-width="2.2"/></svg>
       Today's moment
     </button>
+    </div>
   </div>
 
   <!-- Camera -->

@@ -26,11 +26,12 @@ const EXTRA_UNIFORMS = () => ({
   uMoonVis: { value: 0 },
   uWindDir: { value: new THREE.Vector2(1, 0.3) },
   uWarm: { value: 0 },
+  uViewBoost: { value: 1 }, // the visible sky is lifted when you look out from the (darker-exposed) lamp-lit room
 });
 
 function patchFragment(src) {
   const head = /* glsl */ `
-uniform float uEnvPass, uTime, uNight, uCloud, uOvercast, uMoonVis, uWarm;
+uniform float uEnvPass, uTime, uNight, uCloud, uOvercast, uMoonVis, uWarm, uViewBoost;
 uniform vec3 uCloudLit, uOvercastColor, uGroundTone, uNightSky, uMoonDir;
 uniform vec2 uWindDir;
 ${GLSL_NOISE}
@@ -55,20 +56,39 @@ float up = direction.y;
   col *= mix(vec3(1.0), vec3(1.45, 0.88, 0.52), w);
 }
 // night: replace the grey Preetham night with a deep blue gradient (never pure black)
-vec3 nightCol = mix(uNightSky * 1.6, uNightSky * 0.35, pow(clamp(up, 0.0, 1.0), 0.5));
+// a deep-blue night that stays a little luminous (teal-blue toward the horizon), never black
+vec3 nightCol = mix(uNightSky * vec3(1.5, 2.3, 2.4), uNightSky * 0.4, pow(clamp(up, 0.0, 1.0), 0.45));
 col = mix(col, nightCol, uNight * 0.92);
 float horizonLum = dot(col, vec3(0.2126, 0.7152, 0.0722));
-// stars (not in the environment map)
+// stars and a soft milky-way band (not in the environment map)
 if (uEnvPass < 0.5 && uNight > 0.02 && up > 0.0) {
-  vec3 d = direction * 260.0;
-  vec3 c = floor(d);
-  float h = lsHash13(c);
-  if (h > 0.9965) {
-    vec3 o = vec3(lsHash13(c + 7.1), lsHash13(c + 3.7), lsHash13(c + 9.3)) - 0.5;
-    float dist = length(fract(d) - 0.5 - o * 0.5);
-    float tw = 0.75 + 0.25 * sin(uTime * (1.5 + h * 40.0) + h * 600.0);
-    float b = (1.0 - smoothstep(0.0, 0.16, dist)) * (0.4 + 3.0 * (h - 0.9965) / 0.0035) * tw;
-    col += vec3(0.85, 0.9, 1.0) * b * 1.1 * uNight * (1.0 - uOvercast) * smoothstep(0.0, 0.15, up);
+  float clear = uNight * (1.0 - uOvercast) * smoothstep(0.0, 0.04, up);
+  // milky way: a great circle tilted across the southern sky, mottled with dust lanes
+  vec3 mwN = normalize(vec3(-0.91, 0.36, -0.2)); // the band rises from the south-south-west horizon
+  float band = exp(-pow(dot(direction, mwN) / 0.12, 2.0));
+  vec2 mwp = vec2(direction.x + direction.y * 0.7, direction.z - direction.y * 0.5);
+  float dust = lsFbm(mwp * 5.0 + 3.0);
+  float clumps = smoothstep(0.35, 0.8, lsFbm(mwp * 11.0 + 9.0));
+  // a faint, mottled river of light (fades toward the horizon so it never reads as a beam)
+  float glow = band * dust * dust * (0.35 + 0.65 * clumps) * smoothstep(0.02, 0.35, up);
+  col += vec3(0.022, 0.024, 0.036) * glow * clear;
+  col += vec3(0.014, 0.01, 0.016) * band * band * clumps * clear;
+  // two layers of stars: many faint ones (denser in the band) and a few bright, gently twinkling ones
+  for (int L = 0; L < 2; L++) {
+    float sc = L == 0 ? 300.0 : 150.0;
+    float thr = L == 0 ? mix(0.992, 0.975, band) : 0.9955;
+    vec3 d = direction * sc;
+    vec3 c = floor(d);
+    float h = lsHash13(c + float(L) * 17.0);
+    if (h > thr) {
+      vec3 o = vec3(lsHash13(c + 7.1), lsHash13(c + 3.7), lsHash13(c + 9.3)) - 0.5;
+      float dist = length(fract(d) - 0.5 - o * 0.5);
+      float tw = 0.7 + 0.3 * sin(uTime * (1.2 + h * 30.0) + h * 600.0);
+      float k = (h - thr) / (1.0 - thr);
+      float b = (1.0 - smoothstep(0.0, L == 0 ? 0.13 : 0.2, dist)) * (L == 0 ? 0.35 + 0.8 * k : 1.0 + 3.0 * k) * tw;
+      vec3 tint = mix(vec3(0.8, 0.88, 1.0), vec3(1.0, 0.88, 0.72), lsHash13(c + 5.5));
+      col += tint * b * 1.1 * clear;
+    }
   }
 }
 // moon disc and glow
@@ -90,7 +110,7 @@ col = mix(col, uOvercastColor * (0.8 + 0.3 * clamp(up, 0.0, 1.0)), uOvercast);
 // the visible sky a touch deeper and more saturated (not the lighting capture)
 if (uEnvPass < 0.5) {
   float sl = dot(col, vec3(0.2126, 0.7152, 0.0722));
-  col = max(mix(vec3(sl), col, 1.3), 0.0) * mix(0.9, 0.82, clamp(up * 2.0, 0.0, 1.0));
+  col = max(mix(vec3(sl), col, 1.3), 0.0) * mix(0.9, 0.82, clamp(up * 2.0, 0.0, 1.0)) * uViewBoost;
 }
 // below the horizon: the sea (lighting from below is dim and blue-green)
 col = mix(col, uGroundTone, 1.0 - smoothstep(-0.08, -0.005, up));

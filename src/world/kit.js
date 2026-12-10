@@ -2,6 +2,7 @@
 // each bucket into a single mesh (few draw calls). Boxes get world-planar UVs in metres so wood and
 // siding textures line up across pieces; `uvScale` (metres per texture tile) and `uvRotate` per bucket.
 import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 
 const _v = new THREE.Vector3(), _n = new THREE.Vector3(), _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3();
 const _nm = new THREE.Matrix3();
@@ -91,6 +92,17 @@ export class Kit {
       if (n.x * mid[0] + n.y * mid[1] < 0) n.negate();
       if (key('side')) this.poly(key('side'), [P(a, z0), P(b, z0), P(b, z1), P(a, z1)], n);
     }
+  }
+
+  // Soft, bevelled box (rounded edges) with planar UVs — for cozy furniture. r = edge radius.
+  rbox(key, min, max, r = 0.015, m = null) {
+    const w = max[0] - min[0], h = max[1] - min[1], d = max[2] - min[2];
+    const rr = Math.min(r, w / 2 - 1e-4, h / 2 - 1e-4, d / 2 - 1e-4);
+    const g = new RoundedBoxGeometry(w, h, d, 2, Math.max(rr, 1e-4));
+    // planar UVs from the box's local (unrotated, translated) coordinates so grain stays aligned with the piece
+    g.applyMatrix4(new THREE.Matrix4().makeTranslation((min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2));
+    this.geometry(key, g, m, { planar: true });
+    g.dispose();
   }
 
   // Merge an arbitrary BufferGeometry (keeps its own UVs unless planar=true).

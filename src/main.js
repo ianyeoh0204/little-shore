@@ -79,16 +79,26 @@ function toast(msg) {
 function showHint() {
   const h = $('hint');
   const touch = matchMedia('(pointer: coarse)').matches;
-  h.textContent = touch ? 'Drag to look around · the left side of the screen walks' : 'Drag to look around · WASD or arrows to walk · click the floor to go there';
+  h.textContent = touch ? 'Drag to look around · the left side of the screen walks · Stroll for a slow walk' : 'Drag to look around · WASD or arrows to walk · Stroll for a slow walk around';
   h.hidden = false;
   setTimeout(() => h.classList.add('show'), 1200);
   const hide = () => { h.classList.remove('show'); setTimeout(() => (h.hidden = true), 1600); };
   setTimeout(hide, 7000);
 }
-$('enter').addEventListener('click', () => {
+function stepIn(withStroll = false) {
   try { ambience.start(); ambience.setIndoor(world.status.inside); } catch (e) { report('sound: ' + e.message); }
   $('intro').classList.add('gone');
-  showHint();
+  if (withStroll) setTimeout(() => world.stroll.start(), 900);
+  else showHint();
+}
+$('enter').addEventListener('click', () => stepIn(false));
+$('enterStroll').addEventListener('click', () => stepIn(true));
+
+// --- Stroll: a slow walk around the island and back home (any key, drag or tap takes over) ---
+$('stroll').addEventListener('click', () => world.stroll.toggle());
+world.stroll.onChange((on) => {
+  $('stroll').setAttribute('aria-pressed', String(on));
+  $('stroll').querySelector('span').textContent = on ? 'Strolling…' : 'Stroll';
 });
 $('mute').addEventListener('click', () => {
   ambience.setMuted(!ambience.muted);
@@ -257,6 +267,22 @@ window.__debug = {
     frame(0.016, true);
   },
   frame,
+  // Hide the app UI (for clean screenshots); show it again with hideUI(false).
+  hideUI(hide = true) {
+    for (const id of ['intro', 'topbar', 'bottom', 'testPanel', 'hint', 'toast']) { const e = $(id); if (e) e.style.visibility = hide ? 'hidden' : ''; }
+  },
+  // Average GPU+CPU frame time over n synchronous frames (forces the GPU to finish before and after).
+  timeFrames(n = 30) {
+    const gl = world.renderer.getContext();
+    const px = new Uint8Array(4);
+    frame(0.016);
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    const t0 = performance.now();
+    for (let i = 0; i < n; i++) frame(0.016);
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    const info = world.renderer.info.render;
+    return { ms: +((performance.now() - t0) / n).toFixed(1), draws: info.calls, tris: info.triangles, width: canvas.width };
+  },
   // Let eased things (inside/outside blend, lamps, rain, wetness, look damping) settle: n frames of dt.
   settle(n = 60, dt = 0.1) {
     for (let i = 0; i < n; i++) frame(dt);

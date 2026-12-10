@@ -74,17 +74,85 @@ html, body {
 .chip.icon { display: grid; place-items: center; padding: 5px 8px; cursor: pointer; }
 .chip.icon.off #waves { display: none; }
 
-/* Intro */
+/* Intro: a calm glassy card over the live scene */
 .overlay {
   position: fixed;
   inset: 0;
   display: grid;
   place-items: center;
-  background: rgba(29, 27, 43, .22);
+  background: radial-gradient(ellipse at 50% 45%, rgba(10, 22, 40, .05), rgba(10, 18, 34, .42));
   z-index: 20;
-  transition: opacity .9s ease;
+  transition: opacity 1.4s ease;
 }
 .overlay.gone { opacity: 0; pointer-events: none; }
+.overlay.gone .card { transform: translateY(-8px) scale(.985); }
+#intro .card.glass {
+  --serif: 'Iowan Old Style', 'Palatino Linotype', Palatino, 'Book Antiqua', Georgia, serif;
+  max-width: 420px;
+  padding: 34px 38px 26px;
+  border-radius: 26px;
+  color: #fdf8ef;
+  background: linear-gradient(160deg, rgba(255, 255, 255, .2), rgba(255, 255, 255, .07));
+  border: 1px solid rgba(255, 255, 255, .32);
+  box-shadow: 0 24px 70px rgba(6, 14, 30, .35), inset 0 1px 0 rgba(255, 255, 255, .35);
+  backdrop-filter: blur(18px) saturate(1.25);
+  -webkit-backdrop-filter: blur(18px) saturate(1.25);
+  font-family: var(--serif);
+  transition: transform 1.4s ease;
+  text-shadow: 0 1px 12px rgba(10, 20, 40, .25);
+}
+#intro .eyebrow {
+  margin: 0 0 6px;
+  font: 500 13px/1 system-ui, sans-serif;
+  letter-spacing: .32em;
+  opacity: .72;
+}
+#intro .card h1 {
+  font-family: var(--serif);
+  font-weight: 400;
+  font-style: italic;
+  font-size: 54px;
+  letter-spacing: .01em;
+  margin: 0 0 10px;
+}
+#intro .card .sub { font-size: 19px; line-height: 1.4; margin: 0 0 20px; opacity: .92; }
+#intro .keys {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 22px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px 16px;
+  font: 14px/1.6 system-ui, sans-serif;
+  opacity: .85;
+}
+#intro .kbd {
+  display: inline-block;
+  padding: 0 8px;
+  margin-right: 4px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, .4);
+  background: rgba(255, 255, 255, .12);
+  font: 600 12px/20px ui-monospace, Menlo, monospace;
+}
+#intro .actions { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+#intro .glass-btn {
+  font-family: var(--serif);
+  font-size: 19px;
+  font-weight: 400;
+  color: #fdf8ef;
+  background: rgba(255, 255, 255, .12);
+  border: 1px solid rgba(255, 255, 255, .45);
+  box-shadow: none;
+  padding: 9px 24px;
+  transition: background .3s ease, transform .3s ease;
+}
+#intro .glass-btn.primary { background: rgba(255, 214, 150, .9); color: #3b2a1c; border-color: rgba(255, 236, 200, .9); text-shadow: none; }
+#intro .glass-btn:hover { background: rgba(255, 255, 255, .22); }
+#intro .glass-btn.primary:hover { background: rgba(255, 224, 170, 1); }
+#intro .glass-btn:active { transform: scale(.97); box-shadow: none; }
+#intro .card .hint { font: 13px/1.4 system-ui, sans-serif; opacity: .6; margin: 18px 0 0; }
 
 /* HUD */
 #topbar {
@@ -115,6 +183,9 @@ html, body {
 }
 #bottom > * { pointer-events: auto; }
 .prompt { font-size: 21px; cursor: pointer; max-width: 100%; }
+.bottom-row { display: flex; gap: 12px; align-items: center; }
+.chip.stroll { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; padding: 6px 14px; }
+.chip.stroll[aria-pressed="true"] { background: #d9f2ec; }
 
 /* Camera */
 #captureView {

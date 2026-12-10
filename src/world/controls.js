@@ -13,6 +13,7 @@ export function createControls({ camera, canvas, collision, getWaterHeight, rayc
     target: null, stuck: 0, fly: false,
     wading: 0,
     enabled: true,
+    pace: 1,                                  // walking-speed multiplier (the Stroll walks a little slower)
   };
   const keys = new Set();
   const isTyping = (e) => /INPUT|SELECT|TEXTAREA/.test(e.target?.tagName || '');
@@ -167,7 +168,7 @@ export function createControls({ camera, canvas, collision, getWaterHeight, rayc
     // wading slows you down
     const water = getWaterHeight(state.x, state.z);
     state.wading = Math.max(0, water - state.feet);
-    const speed = (jog ? PLAYER.jog : PLAYER.walk) * (1 - Math.min(0.55, state.wading * 1.1));
+    const speed = (jog ? PLAYER.jog : PLAYER.walk * state.pace) * (1 - Math.min(0.55, state.wading * 1.1));
     // eased acceleration (gentle start and stop)
     const k = 1 - Math.exp(-dt * 5.5);
     state.vx += (wx * speed - state.vx) * k;

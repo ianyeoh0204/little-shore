@@ -126,7 +126,7 @@ void main() {
 }`;
 
 const fragmentShader = /* glsl */ `
-uniform float uTime, uDetail, uFoam, uWind, uExtent, uSpecVis, uEnvGain;
+uniform float uTime, uDetail, uFoam, uWind, uExtent, uSpecVis, uEnvGain, uSparkle;
 uniform sampler2D uSlopeMap, uHeightTex;
 uniform samplerCube uEnv;
 uniform vec3 uSunDir, uSunColor;
@@ -170,6 +170,17 @@ void main() {
   vec3 H = normalize(uSunDir + V);
   float NdH = max(dot(N, H), 0.0);
   vec3 spec = uSunColor * (pow(NdH, 1400.0) * 90.0 + pow(NdH, 160.0) * 1.2) * uSpecVis * step(0.0, uSunDir.y + 0.02);
+  // stylised sparkles: little twinkling stars of light scattered over the sun's (or moon's) path on the sea
+  {
+    vec2 cell = floor(vWPos.xz * 1.1);
+    float r = lsHash12(cell);
+    vec2 f = fract(vWPos.xz * 1.1) - 0.5 - (vec2(lsHash12(cell + 3.1), lsHash12(cell + 7.7)) - 0.5) * 0.6;
+    float tw = pow(max(0.0, sin(uTime * (2.0 + r * 3.0) + r * 60.0)), 12.0);
+    float pt = 1.0 - smoothstep(0.0, 0.12, length(f));
+    float path = pow(max(dot(normalize(vec3(vGrad.x * -1.0, 1.0, -vGrad.y)), H), 0.0), 40.0);
+    float spark = step(0.86, r) * tw * pt * path * fade * smoothstep(0.3, 1.5, depth) * uSparkle;
+    spec += uSunColor * spark * 6.0 * uSpecVis * step(0.0, uSunDir.y + 0.02);
+  }
 
   // Deep body (only where the seabed falls away — terrain shades the shallow seabed itself).
   float bodyA = smoothstep(16.0, 28.0, depth);
@@ -215,6 +226,7 @@ export function createWater(shared, terrain) {
     uWind: { value: 1 },
     uSpecVis: { value: 1 },
     uEnvGain: { value: 1 },
+    uSparkle: { value: 1 },
     uExtent: { value: terrain.extent },
     uSlopeMap: { value: makeSlopeMap() },
     uHeightTex: { value: terrain.heightTex },
