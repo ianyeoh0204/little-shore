@@ -65,7 +65,7 @@ const gradeFrag = /* glsl */ `
 #include <packing>
 uniform sampler2D tScene, tAO, tBloom, tDepth;
 uniform float uNear, uFar;
-uniform float uExposure, uAO, uBloom, uSat, uContrast, uVignette, uTime, uPivot, uDebug;
+uniform float uExposure, uAO, uBloom, uSat, uContrast, uVignette, uTime, uPivot, uDebug, uGrain;
 uniform vec3 uBalance, uHighTint, uShadowTint;
 uniform vec2 uRes;
 varying vec2 vUv;
@@ -119,6 +119,10 @@ void main() {
   d *= 1.0 - uVignette * smoothstep(0.35, 1.05, length(q));
   d = toSRGB(clamp(d, 0.0, 1.0));
   d += (hash12(gl_FragCoord.xy + fract(uTime) * 61.0) - 0.5) / 255.0;
+  // soft film grain (strongest in the mid-tones, animated)
+  float gl = dot(d, vec3(0.299, 0.587, 0.114));
+  float gn = hash12(floor(gl_FragCoord.xy / 1.5) + fract(uTime * 7.31) * vec2(113.0, 71.0)) - 0.5;
+  d += gn * uGrain * (0.45 + 2.2 * gl * (1.0 - gl));
   gl_FragColor = vec4(d, 1.0);
 }`;
 
@@ -130,13 +134,13 @@ export function createPost(renderer, scene, camera) {
   const grade = mk(gradeFrag, {
     tScene: { value: null }, tAO: { value: null }, tBloom: { value: null }, tDepth: { value: null }, uNear: { value: camera.near }, uFar: { value: camera.far },
     uExposure: { value: 1 }, uAO: { value: 1 }, uBloom: { value: 0.07 }, // sum of six blur levels: keep it subtle
-    uSat: { value: 1 }, uContrast: { value: 0 }, uPivot: { value: 0.42 }, uVignette: { value: 0 }, uTime: { value: 0 }, uDebug: { value: 0 },
+    uSat: { value: 1 }, uContrast: { value: 0 }, uPivot: { value: 0.42 }, uVignette: { value: 0 }, uTime: { value: 0 }, uDebug: { value: 0 }, uGrain: { value: 0.035 },
     uBalance: { value: new THREE.Vector3(1, 1, 1) },
     uHighTint: { value: new THREE.Vector3(1, 1, 1) },
     uShadowTint: { value: new THREE.Vector3(1, 1, 1) },
     uRes: { value: new THREE.Vector2(1, 1) },
   });
-  const bright = mk(brightFrag, { tSrc: { value: null }, uExposure: { value: 1 }, uThreshold: { value: 1.4 }, uKnee: { value: 0.5 } });
+  const bright = mk(brightFrag, { tSrc: { value: null }, uExposure: { value: 1 }, uThreshold: { value: 1.05 }, uKnee: { value: 0.65 } });
   const down = mk(downFrag, { tSrc: { value: null }, uTexel: { value: new THREE.Vector2() } });
   const up = mk(upFrag, { tSrc: { value: null }, tAdd: { value: null }, uTexel: { value: new THREE.Vector2() }, uAddW: { value: 1 } });
   const fxaa = mk(FXAAShader.fragmentShader, THREE.UniformsUtils.clone(FXAAShader.uniforms));

@@ -17,6 +17,13 @@ import { createWeather } from './weather.js';
 import { createControls } from './controls.js';
 import { createStroll } from './stroll.js';
 import { createPost } from './post.js';
+import { createClouds } from './clouds.js';
+import { createDecorations } from './decorations.js';
+import { createSeaLife } from './sealife.js';
+import { createLife } from './life.js';
+import { createTrees } from './trees.js';
+import { TOON, toonify, toonifyTree } from './toon.js';
+import { getMaterials } from './materials.js';
 import { createRoomEnvironment } from './roomenv.js';
 import { interiorMaterials } from './materials.js';
 import { QUALITY, onQualityChange } from './quality.js';
@@ -70,6 +77,14 @@ export function createWorld(canvas) {
   scene.add(veg.group);
   const meadow = createMeadow(shared, terrain.heightAt, { avoidRocks: collision.circles.filter((c) => c.r > 0.35).map((c) => ({ x: c.x, z: c.z, r: c.r + 0.1 })) });
   scene.add(meadow.group);
+  const trees = createTrees({ shared, collision, heightAt: terrain.heightAt, palms: veg.palms });
+  scene.add(trees.group);
+  const decorations = createDecorations({ shared, collision, heightAt: terrain.heightAt, getWaterHeight, palms: veg.palms });
+  scene.add(decorations.group);
+  const sealife = createSeaLife({ shared, heightAt: terrain.heightAt, getWaterHeight });
+  scene.add(sealife.group);
+  const life = createLife({ shared, heightAt: terrain.heightAt, bushSpots: veg.bushSpots });
+  scene.add(life.group);
   const weather = createWeather({ ...hut.interior, minX: hut.interior.minX - 1.2, maxX: hut.interior.maxX + 1.2, minZ: hut.interior.minZ - 1.0, maxZ: hut.interior.maxZ + HUT.porchDepth + 0.6, top: hut.ridgeY + 0.5 });
   scene.add(weather.group);
 
@@ -81,7 +96,19 @@ export function createWorld(canvas) {
   scene.add(nightLights.group);
   const mist = createMist();
   scene.add(mist.group);
+  const clouds = createClouds();
+  scene.add(clouds.mesh);
 
+  // Soft anime-style cel ramp + sun rim light on the outdoor materials (the interior keeps its own light).
+  {
+    const HM = getMaterials();
+    for (const k of ['siding', 'trim', 'deck', 'post', 'thatch', 'shutter', 'rope']) toonify(HM[k]);
+    toonify(terrain.mesh.material, { ramp: 0.7, rim: 0 });
+    toonifyTree(veg.group);
+    toonifyTree(meadow.group, { ramp: 0.8, rim: 0.7 });
+    toonifyTree(props.group);
+    toonifyTree(nightLights.group);
+  }
   const controls = createControls({
     camera, canvas, collision, getWaterHeight,
     raycastTargets: () => [hut.group, room.group, props.pier],
@@ -99,6 +126,7 @@ export function createWorld(canvas) {
   const sunInfo = { dir: new THREE.Vector3(), color: new THREE.Color(), intensity: 0 };
   const G = post.grade.uniforms;
   const tmpV = new THREE.Vector3();
+  const pickRay = new THREE.Raycaster(), pickNdc = new THREE.Vector2();
 
   onQualityChange(() => {
     post.build();
@@ -184,6 +212,9 @@ export function createWorld(canvas) {
     shared.uScatterDeep.value.setRGB(0.0025, 0.014, 0.036).multiplyScalar(E);
     shared.uCaustic.value = 0.2 * S.sunStrength;
     shared.uWet.value += ((look.rain > 0.5 ? 1 : 0) - shared.uWet.value) * Math.min(1, dt * 0.3);
+    // moon path on the sea (when the moon is up at night)
+    water.uniforms.uMoonDir.value.copy(S.moonDir);
+    water.uniforms.uMoonColor.value.setRGB(0.75, 0.82, 1.0).multiplyScalar(0.45 * sky.uniforms.uMoonVis.value * (1 - S.dayLevel) * (1 - 0.8 * look.cloud));
     water.setWeather({ waveScale: lerp(1, 1.6, look.cloud), wind: 0.8 + 0.25 * look.wind, specular: 1 - 0.85 * look.cloud });
 
     // Player, door, inside/outside
@@ -229,7 +260,10 @@ export function createWorld(canvas) {
     for (const m of interiorMaterials) m.envMapIntensity = envI;
 
     props.update(t);
-    meadow.update(night);
+    sealife.update(t, dt, p, S.dayLevel);
+    life.update(t, dt, p, S.dayLevel, look.rain);
+    decorations.update(t, { lamps: room.lampLevel, player: tmpV.set(p.x, p.feet, p.z), viewPx: renderer.domElement.height, fov: camera.fov });
+    meadow.update(night, p);
     weather.update(dt, t, camera.position, look, Math.min(1.2, lum * 1.4 + 0.02), renderer.getPixelRatio());
 
     // Exposure: eyes adapt a little indoors (the room carries its own warm fill)
@@ -239,10 +273,18 @@ export function createWorld(canvas) {
     renderer.toneMappingExposure = lerp(S.exposure, indoorExposure, status.insideBlend);
     grade(S, look, status.insideBlend);
     // softer, wider glow in the evening; the night sky lifted when seen from the lamp-lit room
-    G.uBloom.value = lerp(0.06, 0.13, smoothstep(0.2, 0.9, night));
+    G.uBloom.value = lerp(0.08, 0.15, smoothstep(0.2, 0.9, night));
+    G.uGrain.value = QUALITY.level === 'low' ? 0.02 : 0.035;
     sky.uniforms.uViewBoost.value = lerp(1, renderer.toneMappingExposure > 1e-3 ? Math.min(2.2, S.exposure / renderer.toneMappingExposure) : 1, night * status.insideBlend);
     sky.follow(camera, new THREE.Vector3(p.x, p.feet, p.z), renderer.toneMappingExposure);
     mist.update(t, camera.position, sky.fog.color, 0.8 + 0.4 * look.cloud);
+    clouds.update(t, S, look, w, camera);
+    // rim light: warm sun on silhouettes by day (strongest at golden hour), faint moonlight at night
+    TOON.uRimDir.value.copy(S.keyDir);
+    {
+      const goldenK = smoothstep(0.4, 0.05, S.sunDir.y) * S.dayLevel;
+      TOON.uRimColor.value.copy(sky.sunLight.color).multiplyScalar(sky.sunLight.intensity * lerp(0.07, 0.2, goldenK) * (1 - 0.6 * look.cloud));
+    }
   }
 
   // Pre-compile both light setups (area lights on/off) so walking up to the hut doesn't hitch.
@@ -259,12 +301,21 @@ export function createWorld(canvas) {
   }
 
   return {
-    renderer, scene, camera, shared, post, sky, terrain, water, collision, hut, room, props, veg, meadow, weather, controls, stroll,
+    renderer, scene, camera, shared, post, sky, clouds, decorations, sealife, life, terrain, water, collision, hut, room, props, veg, meadow, weather, controls, stroll,
     status,
     update, render, resize, precompile,
     getGroundHeight: collision.groundHeight,
     getWaterHeight,
     setPhotos: (imgs) => room.setPhotos(imgs),
+    // albums: newest first [{ key, name, year, cover }]
+    setAlbums: (albums) => room.setAlbums(albums),
+    // the album under a screen point (client px), within reach, or null
+    pickAlbum(cx, cy) {
+      pickNdc.set((cx / window.innerWidth) * 2 - 1, -(cy / window.innerHeight) * 2 + 1);
+      pickRay.setFromCamera(pickNdc, camera);
+      return room.pickAlbum(pickRay.ray);
+    },
+    hoverAlbum: (key) => room.hoverAlbum(key),
     onInsideChange(fn) { listeners.inside.add(fn); },
     get lastInputs() { return lastInputs; },
   };

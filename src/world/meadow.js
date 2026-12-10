@@ -3,11 +3,12 @@
 // a few of them glow softly at night. Blades live in spatial chunks (frustum culling) and fade out with
 // distance; how many are drawn follows QUALITY.grassDensity. Grass doesn't cast shadows (cheap).
 import * as THREE from 'three';
-import { HUT, PIER } from './layout.js';
+import { HUT, PIER, DECOR_CLEAR } from './layout.js';
 import { mulberry32, smoothstep } from './noise.js';
 import { QUALITY, onQualityChange } from './quality.js';
 
 const CHUNK = 7;
+const PLAYER_U = { value: new THREE.Vector3(999, 0, 999) }; // the walker's feet (meadow.update)
 
 // One blade: a tapered, slightly curved strip, base at the origin, 1 m tall (instances scale it).
 function bladeGeometry(segs = 4) {
@@ -75,6 +76,12 @@ const WIND_VERTEX = /* glsl */ `
   wpos.xz += uWindDir * k * sway * 0.22 * bladeH;
   wpos.xz += vec2(-uWindDir.y, uWindDir.x) * k * 0.04 * bladeH * sin(uTime * 1.7 + ph * 7.0) * uWind;
   wpos.y -= k * sway * sway * 0.05 * bladeH;
+  // grass and flowers lean away from your feet as you walk through
+  vec2 lsAway = base4.xz - uPlayer.xz; float lsD = length(lsAway) + 1e-4;
+  float lsPush = (1.0 - smoothstep(0.15, 0.85, lsD)) * k * 0.45 * bladeH;
+  wpos.xz += lsAway / lsD * lsPush;
+  wpos.y -= lsPush * 0.45;
+  vNear = 1.0 - smoothstep(0.8, 3.5, lsD);
   // fade out with distance (shrink toward the ground)
   float d = distance(wpos.xz, cameraPosition.xz);
   float fade = 1.0 - smoothstep(uFar * 0.7, uFar, d);
@@ -86,13 +93,15 @@ const WIND_VERTEX = /* glsl */ `
 }`;
 
 function patchWind(shader, shared, uniforms, extraVertexHead = '') {
-  Object.assign(shader.uniforms, { uTime: shared.uTime, uWind: shared.uWind, uWindDir: shared.uWindDir }, uniforms);
+  Object.assign(shader.uniforms, { uTime: shared.uTime, uWind: shared.uWind, uWindDir: shared.uWindDir, uPlayer: PLAYER_U }, uniforms);
   shader.vertexShader = shader.vertexShader
     .replace('#include <common>', `#include <common>
 uniform float uTime, uWind, uFar;
 uniform vec2 uWindDir;
+uniform vec3 uPlayer;
 varying float vGrassH;
 varying float vGust;
+varying float vNear;
 ${extraVertexHead}`)
     .replace('#include <project_vertex>', `vec4 mvPosition;\n${WIND_VERTEX}`);
 }
@@ -116,6 +125,7 @@ export function createMeadow(shared, heightAt, { avoidRocks = [] } = {}) {
     if (x > hx0 && x < hx1 && z > hz0 && z < hz1) return true;                   // hut, porch, steps
     if (segDist(x, z, stepX, stepZ, PIER.x - 0.3, PIER.z0 - 0.6) < 0.75) return true; // sandy path to the pier
     for (const r of avoidRocks) if (Math.hypot(x - r.x, z - r.z) < r.r) return true;
+    for (const [cx, cz, r] of DECOR_CLEAR) if (Math.hypot(x - cx, z - cz) < r) return true;
     return false;
   }
   // density 0..1: lush on the green rise and around the hut's sides/back, tufts on the upper beach
@@ -215,15 +225,22 @@ export function createMeadow(shared, heightAt, { avoidRocks = [] } = {}) {
   const flowerU = { uGlow: { value: 0 } };
   flowerMat.onBeforeCompile = (sh) => {
     patchWind(sh, shared, { ...farU, ...flowerU }, 'attribute float aPart;\nattribute float aGlowK;\nvarying float vPart;\nvarying float vGlowK;');
-    sh.vertexShader = sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvPart = aPart;\nvGlowK = aGlowK;');
+    sh.vertexShader = sh.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
+vPart = aPart;
+vGlowK = aGlowK;
+{ // petals open up a little as you come near
+  vec4 fb = modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+  float fn = 1.0 - smoothstep(0.8, 3.5, distance(fb.xz, uPlayer.xz));
+  if (aPart > 0.5 && aPart < 1.5) transformed.xz *= mix(0.85, 1.3, fn);
+}`);
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform float uGlow;\nvarying float vPart;\nvarying float vGlowK;\nvarying float vGrassH;\nvarying float vGust;')
+      .replace('#include <common>', '#include <common>\nuniform float uGlow;\nvarying float vPart;\nvarying float vGlowK;\nvarying float vGrassH;\nvarying float vGust;\nvarying float vNear;')
       .replace('#include <color_fragment>', `#include <color_fragment>
   vec3 petal = diffuseColor.rgb;
   #ifdef USE_INSTANCING_COLOR
   petal = vColor;
   #endif
-  diffuseColor.rgb = vPart < 0.5 ? vec3(0.16, 0.36, 0.12) : (vPart < 1.5 ? petal : vec3(1.0, 0.82, 0.3));`)
+  diffuseColor.rgb = vPart < 0.5 ? vec3(0.16, 0.36, 0.12) : (vPart < 1.5 ? petal * (1.0 + 0.3 * vNear) : vec3(1.0, 0.82, 0.3));`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
   totalEmissiveRadiance += (vPart > 0.5 ? diffuseColor.rgb : vec3(0.0)) * uGlow * vGlowK;`);
   };
@@ -271,7 +288,8 @@ export function createMeadow(shared, heightAt, { avoidRocks = [] } = {}) {
     group,
     blocked,
     // night: 0..1 (flowers glow a little after dark)
-    update(night) {
+    update(night, player) {
+      if (player) PLAYER_U.value.set(player.x, player.feet ?? 0, player.z);
       flowerU.uGlow.value = 0.6 * smoothstep(0.4, 0.95, night);
     },
     get blades() { return meshes.reduce((n, m) => n + m.count, 0); },

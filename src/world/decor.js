@@ -126,11 +126,13 @@ export function createDecor({ root, M, solid, circle, kit }) {
   // Bookshelf rows (spines face the room, +z). Gaps hold little things.
   const SH = ZONES.shelf;
   const shelves = [0.06, 0.5, 0.93, 1.36];
+  // (the eye-level row keeps its left part free for the monthly albums: albums.js)
+  const ALBUM_ROW = 3, albumSpace = 0.76;
   shelves.forEach((yb, lv) => {
-    let x = SH.x0 + 0.045;
+    let x = SH.x0 + 0.045 + (lv === ALBUM_ROW ? albumSpace : 0);
     const gapAt = SH.x0 + 0.25 + brand() * 0.55;
     while (x < SH.x1 - 0.07) {
-      if (Math.abs(x - gapAt) < 0.11) { x += 0.22; continue; }
+      if (lv !== ALBUM_ROW && Math.abs(x - gapAt) < 0.11) { x += 0.22; continue; }
       const bw = 0.024 + brand() * 0.028, bh = 0.2 + brand() * 0.14, bd = 0.17 + brand() * 0.07;
       const lean = x > SH.x1 - 0.18 && brand() < 0.7 ? 0.22 : 0;
       book(bw, bh, bd, mat4(x + bw / 2 + Math.sin(lean) * bh / 2, yb + (bh / 2) * Math.cos(lean), SH.z0 + 0.025 + bd / 2, 0, 0, -lean));
@@ -140,6 +142,7 @@ export function createDecor({ root, M, solid, circle, kit }) {
     }
     // small things in the gap
     const gx = gapAt, gz = SH.z0 + 0.15;
+    if (lv === ALBUM_ROW) return;
     if (lv === 0) { B.wicker.add(G.cyl, mat4(gx, yb + 0.09, gz, 0, 0, 0, 0.1, 0.18, 0.1), 0xffffff); }
     else if (lv === 1) { B.glossy.add(G.shell, mat4(gx, yb, gz, 0, 0.6, 0, 0.06, 0.035, 0.05), 0xf4d9c4); B.glossy.add(G.shell, mat4(gx + 0.08, yb, gz + 0.02, 0, 2, 0, 0.04, 0.025, 0.035), 0xf7e6d6); }
     else if (lv === 2) { B.glossy.add(G.jar, mat4(gx, yb, gz), 0xbfe0d8); B.glossy.add(G.lid, mat4(gx, yb + 0.134, gz), 0xc99a5e); }
@@ -436,7 +439,7 @@ transformed.x += position.y * 0.25 * sin(uTime * 2.3 + fph) * max(position.y, 0.
     B.matte.add(G.torus, mat4(-1.12, 0.27, 1.18, Math.PI / 2, 0, 0, 0.05, 0.05, 0.05), 0xd88a5a);
     circle(-1.12, 1.18, 0.27, 0.42);
     // basket of blankets under the west window, by the bed's foot
-    const bx = -2.68, bz = -0.02;
+    const bx = -2.66, bz = 1.02; // (moved for the reading nook)
     B.wicker.add(lathe([[0, 0], [0.18, 0], [0.21, 0.32], [0.22, 0.34], [0.2, 0.34], [0.19, 0.32], [0, 0.03]], 22), mat4(bx, 0, bz), 0xffffff);
     const blanketMat = mat({ map: wovenTexture('blanketKnit', [[126, 170, 160], [242, 228, 204]], 10), roughness: 1 });
     const bl = new THREE.Mesh(new THREE.SphereGeometry(0.17, 18, 12), blanketMat);

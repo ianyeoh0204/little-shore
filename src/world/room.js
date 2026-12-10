@@ -13,9 +13,11 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
 import { Kit } from './kit.js';
 import { createDecor } from './decor.js';
+import { createAlbumShelf } from './albums.js';
+import { createRoomExtras } from './roomextras.js';
 import { createGlow } from './glow.js';
 import { HUT, ZONES } from './layout.js';
-import { getMaterials, interior, patchFoliage } from './materials.js';
+import { getMaterials, interior, patchFoliage, INDOOR_PLANT_LIFT } from './materials.js';
 import { quiltTexture, corkTexture, paperTexture, fabricTexture, leafClusterTexture, woodTexture, stripeTexture, pictureTexture } from './textures.js';
 import { mulberry32, smoothstep } from './noise.js';
 import { QUALITY } from './quality.js';
@@ -570,6 +572,10 @@ export function createRoom(collision, shared) {
 
   // ================= The lived-in layer: books, kitchenware, candles, textiles, house plants =================
   const decor = createDecor({ root, M, solid, circle, kit });
+  // monthly albums on the eye-level shelf row (its left part is kept free in decor.js)
+  const albumShelf = createAlbumShelf({ x0: SH.x0 + 0.035, x1: SH.x0 + 0.8, y: shelves[3], z0: SH.z0 + 0.015, z1: SH.z1 });
+  root.add(albumShelf.group);
+  const extras = createRoomExtras({ root, circle, shared });
 
   // ================= Hanging plants =================
   function hangingPlant(x, z, hang, seed) {
@@ -749,6 +755,9 @@ transformed.y += 0.02 * fr * uWind * gust;`);
     group: root,
     lamp: deskLight,
     setPhotos,
+    setAlbums: albumShelf.setAlbums,
+    pickAlbum: albumShelf.pick,
+    hoverAlbum: albumShelf.hover,
     photoSlots: SLOTS.length,
     setLampShadow(on) { deskLight.castShadow = on; deskLight.shadow.needsUpdate = true; },
     areaLights: [winLight],
@@ -773,6 +782,8 @@ transformed.y += 0.02 * fr * uWind * gust;`);
       }
       for (const m of stringBulbs) m.color.setRGB(1, 0.9, 0.74).lerp(_warmBulb, L).multiplyScalar(0.75 + 2.8 * L);
       decor.update(dt, t, { lampLevel: L, date, viewPx, fov });
+      extras.update(dt, t, { lampLevel: L, viewPx, fov });
+      INDOOR_PLANT_LIFT.value = 0.015 + 0.11 * L;
       bulbGlow.update(t, 0.35 * L, viewPx, fov);
       lampGlow.update(t, 0.22 * L, viewPx, fov);
 

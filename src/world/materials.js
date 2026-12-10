@@ -49,12 +49,20 @@ export function getMaterials() {
 // Foliage lighting for double-sided leaf cards: both sides use the front normal (so a leaf seen from
 // below isn't black), plus soft translucency — sunlight glowing through leaves you look up into.
 // `sun` = shared uniforms { uSunDir, uSunColor } (or null for indoor plants: normals only).
+export const INDOOR_PLANT_LIFT = { value: 0 }; // set by the room from the lamp level
 export function patchFoliage(shader, sun = null, translucency = 0.5) {
   shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_begin>', `#include <normal_fragment_begin>
 #ifdef DOUBLE_SIDED
   normal *= faceDirection;
 #endif`);
-  if (!sun) return;
+  if (!sun) {
+    // indoor plants: a soft lift so they stay green and alive under the evening lamps (not dark shapes)
+    shader.uniforms.uPlantLift = INDOOR_PLANT_LIFT;
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform float uPlantLift;')
+      .replace('#include <opaque_fragment>', 'outgoingLight += diffuseColor.rgb * vec3(0.9, 1.0, 0.75) * uPlantLift;\n#include <opaque_fragment>');
+    return;
+  }
   shader.uniforms.uSunDir = sun.uSunDir;
   shader.uniforms.uSunColor = sun.uSunColor;
   shader.fragmentShader = shader.fragmentShader

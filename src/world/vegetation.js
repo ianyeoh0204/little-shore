@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { frondTexture, barkTexture, leafTexture } from './textures.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { mulberry32 } from './noise.js';
-import { HUT, PIER } from './layout.js';
+import { HUT, PIER, DECOR, DECOR_CLEAR } from './layout.js';
 import { patchFoliage } from './materials.js';
 
 // Wind sway in world space. Geometry is built in palm-local coordinates with the group at the trunk base.
@@ -136,6 +136,7 @@ function crownGeometry(crown, rand, count, size) {
 const PALMS = [ // hut-relative (dx, dz, height)
   [-5.0, 1.8, 9.4], [-5.6, -2.8, 10.6], [4.9, 2.6, 8.8], [5.4, -2.2, 10.2],
   [-1.8, -6.6, 11.2], [3.4, -7.2, 9.6], [-8.4, 7.2, 7.6], [11.5, 6.0, 8.2],
+  [DECOR.hammockPalm.x - HUT.x, DECOR.hammockPalm.z - HUT.z, DECOR.hammockPalm.h], // the hammock's second palm
 ];
 
 export function createVegetation(shared, collision, heightAt) {
@@ -149,6 +150,7 @@ export function createVegetation(shared, collision, heightAt) {
   nutMat.onBeforeCompile = windPatch(shared);
   nutMat.customProgramCacheKey = () => 'ls-nut';
 
+  const palms = []; // { x, y, z, h, curve } — decorations hang things on them
   PALMS.forEach(([dx, dz, h], i) => {
     const x = HUT.x + dx, z = HUT.z + dz;
     const rand = mulberry32(100 + i);
@@ -191,6 +193,7 @@ export function createVegetation(shared, collision, heightAt) {
       palm.add(n);
     }
     group.add(palm);
+    palms.push({ x, y, z, h, curve });
     collision.addCircle({ x, z, r: 0.26, bottom: y, top: y + h });
   });
 
@@ -256,6 +259,7 @@ export function createVegetation(shared, collision, heightAt) {
     // keep paths clear: hut + porch + steps, the beach in front, the pier approach
     if (x > HUT.x - HUT.w / 2 - 0.8 && x < HUT.x + HUT.w / 2 + 0.8 && z > HUT.z - HUT.d / 2 - 0.8 && z < HUT.z + HUT.d / 2 + HUT.porchDepth + 1.5) return true;
     if (z > HUT.z + HUT.d / 2 + 1 && x > -4 && x < PIER.x + 3) return true;
+    for (const [cx, cz, r] of DECOR_CLEAR) if (Math.hypot(x - cx, z - cz) < r + 0.6) return true;
     return false;
   };
   const spots = [];
@@ -279,6 +283,7 @@ export function createVegetation(shared, collision, heightAt) {
   const tints = [[1, 1, 1], [0.92, 1.02, 0.9], [1.06, 1.04, 0.86], [0.86, 0.96, 0.98]];
   const tint0 = (r) => tints[Math.floor(r() * tints.length)];
   for (const [x, z, sz, nearHut] of spots) {
+    if (DECOR_CLEAR.some(([cx, cz, r]) => Math.hypot(x - cx, z - cz) < r + 0.5)) continue;
     const y = heightAt(x, z) - 0.05;
     let type = rand();
     if (nearHut && sz > 1.6 && rand() < 0.5) {
@@ -352,6 +357,6 @@ export function createVegetation(shared, collision, heightAt) {
     group.add(fm);
   }
 
-  return { group, bushSpots };
+  return { group, bushSpots, palms };
 
 }

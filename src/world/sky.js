@@ -27,11 +27,12 @@ const EXTRA_UNIFORMS = () => ({
   uWindDir: { value: new THREE.Vector2(1, 0.3) },
   uWarm: { value: 0 },
   uViewBoost: { value: 1 }, // the visible sky is lifted when you look out from the (darker-exposed) lamp-lit room
+  uStylize: { value: 0.85 }, // anime-style vivid gradient (keeps Preetham's brightness, repaints its hue)
 });
 
 function patchFragment(src) {
   const head = /* glsl */ `
-uniform float uEnvPass, uTime, uNight, uCloud, uOvercast, uMoonVis, uWarm, uViewBoost;
+uniform float uEnvPass, uTime, uNight, uCloud, uOvercast, uMoonVis, uWarm, uViewBoost, uStylize;
 uniform vec3 uCloudLit, uOvercastColor, uGroundTone, uNightSky, uMoonDir;
 uniform vec2 uWindDir;
 ${GLSL_NOISE}
@@ -54,6 +55,20 @@ float up = direction.y;
   float band = exp(-max(up, 0.0) * 4.0);
   float w = uWarm * band * (0.35 + 0.65 * pow(toSun, 2.0));
   col *= mix(vec3(1.0), vec3(1.45, 0.88, 0.52), w);
+}
+// anime-style vivid sky: Preetham sets the brightness; a clean painted gradient sets the hue
+{
+  float L0 = dot(col, vec3(0.2126, 0.7152, 0.0722));
+  float u = clamp(up, 0.0, 1.0);
+  vec3 dayG = mix(vec3(0.6, 0.88, 1.0), vec3(0.2, 0.5, 1.0), smoothstep(0.0, 0.4, u));
+  dayG = mix(dayG, vec3(0.07, 0.26, 0.95), smoothstep(0.35, 1.0, u));
+  float toSunG = max(dot(normalize(direction.xz + 1e-5), normalize(vSunDirection.xz + 1e-5)), 0.0);
+  vec3 gold = mix(vec3(1.0, 0.5, 0.58), vec3(1.0, 0.64, 0.36), pow(toSunG, 2.0));
+  gold = mix(gold, vec3(0.7, 0.52, 0.9), smoothstep(0.04, 0.3, u));
+  gold = mix(gold, vec3(0.2, 0.3, 0.85), smoothstep(0.3, 0.85, u));
+  vec3 sty = mix(dayG, gold, clamp(uWarm * 1.3, 0.0, 1.0));
+  vec3 styN = sty * (L0 / max(dot(sty, vec3(0.2126, 0.7152, 0.0722)), 1e-4));
+  col = mix(col, styN, uStylize * (1.0 - uNight) * (1.0 - uOvercast) * (uEnvPass > 0.5 ? 0.55 : 1.0) * smoothstep(-0.02, 0.02, up));
 }
 // night: replace the grey Preetham night with a deep blue gradient (never pure black)
 // a deep-blue night that stays a little luminous (teal-blue toward the horizon), never black

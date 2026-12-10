@@ -129,7 +129,7 @@ const fragmentShader = /* glsl */ `
 uniform float uTime, uDetail, uFoam, uWind, uExtent, uSpecVis, uEnvGain, uSparkle;
 uniform sampler2D uSlopeMap, uHeightTex;
 uniform samplerCube uEnv;
-uniform vec3 uSunDir, uSunColor;
+uniform vec3 uSunDir, uSunColor, uMoonDir, uMoonColor;
 uniform vec3 fogColor;
 uniform float fogDensity;
 varying vec3 vWPos;
@@ -180,6 +180,26 @@ void main() {
     float path = pow(max(dot(normalize(vec3(vGrad.x * -1.0, 1.0, -vGrad.y)), H), 0.0), 40.0);
     float spark = step(0.86, r) * tw * pt * path * fade * smoothstep(0.3, 1.5, depth) * uSparkle;
     spec += uSunColor * spark * 6.0 * uSpecVis * step(0.0, uSunDir.y + 0.02);
+    // a wider scatter of brighter, star-shaped glints that read across the lagoon (anime sea sparkle)
+    vec2 sq = vWPos.xz * 0.55 + vec2(uTime * 0.05, -uTime * 0.035);
+    vec2 sc = floor(sq);
+    float sr = lsHash12(sc + 19.3);
+    vec2 sf = fract(sq) - 0.5 - (vec2(lsHash12(sc + 1.7), lsHash12(sc + 5.1)) - 0.5) * 0.6;
+    float star = max(1.0 - smoothstep(0.0, 0.05, length(sf)), (1.0 - smoothstep(0.0, 0.012, min(abs(sf.x), abs(sf.y)))) * (1.0 - smoothstep(0.0, 0.2, length(sf))));
+    float tw2 = pow(max(0.0, sin(uTime * (1.3 + sr * 2.0) + sr * 40.0)), 10.0);
+    float wide = pow(max(dot(normalize(vec3(-vGrad.x, 1.0, -vGrad.y)), H), 0.0), 7.0);
+    spec += uSunColor * step(0.9, sr) * star * tw2 * wide * fade * smoothstep(0.5, 2.0, depth) * uSparkle * 2.2 * uSpecVis * step(0.0, uSunDir.y + 0.02);
+  }
+  // the moon's path: a broad, glittering road of light toward the moon when it is up
+  if (uMoonColor.r + uMoonColor.g + uMoonColor.b > 0.001) {
+    vec3 Hm = normalize(uMoonDir + V);
+    float NdHm = max(dot(N, Hm), 0.0);
+    vec2 mc = floor(vWPos.xz * 0.9);
+    float mr = lsHash12(mc + 41.0);
+    vec2 mf = fract(vWPos.xz * 0.9) - 0.5;
+    float glit = step(0.7, mr) * (1.0 - smoothstep(0.0, 0.14, length(mf))) * pow(max(0.0, sin(uTime * (2.0 + mr * 3.0) + mr * 50.0)), 6.0);
+    float road = pow(max(dot(normalize(vec3(-vGrad.x, 1.0, -vGrad.y)), Hm), 0.0), 26.0);
+    spec += uMoonColor * (pow(NdHm, 90.0) * 1.6 + pow(NdHm, 900.0) * 14.0 + glit * road * 5.0) * fade;
   }
 
   // Deep body (only where the seabed falls away — terrain shades the shallow seabed itself).
@@ -191,6 +211,14 @@ void main() {
   float band = 1.0 - smoothstep(0.0, 0.13 + lap * 0.6, depth);
   float fn = lsNoise(vWPos.xz * 2.2 + vec2(uTime * 0.15, -uTime * 0.11)) * 0.6 + lsNoise(vWPos.xz * 7.0 - uTime * 0.2) * 0.4;
   float foamA = band * smoothstep(0.35, 0.7, fn + band * 0.35) * uFoam;
+  // gentle foam lines rolling in toward the beach (soft, broken, fading as they reach deeper water)
+  {
+    float wv = depth * 2.2 + uTime * 0.16 + lsNoise(vWPos.xz * 0.35) * 0.6;
+    float line = 1.0 - smoothstep(0.015, 0.07, abs(fract(wv) - 0.5));
+    float broken = smoothstep(0.42, 0.62, lsNoise(vWPos.xz * vec2(1.3, 0.9) + vec2(uTime * 0.05, 0.0)) * 0.7 + lsNoise(vWPos.xz * 4.0) * 0.3);
+    float lines = line * broken * (1.0 - smoothstep(0.12, 0.85, depth)) * smoothstep(0.03, 0.12, depth);
+    foamA = max(foamA, lines * 0.8 * uFoam);
+  }
   vec3 skyAmb = textureLod(uEnv, vec3(0.0, 1.0, 0.0), 6.0).rgb;
   vec3 foamCol = vec3(0.92, 0.94, 0.95) * (uSunColor * max(uSunDir.y, 0.0) * 0.32 + skyAmb * 1.2);
 
@@ -215,6 +243,8 @@ export function createWater(shared, terrain) {
     uTime: shared.uTime,
     uSunDir: shared.uSunDir,
     uSunColor: shared.uSunColor,
+    uMoonDir: { value: new THREE.Vector3(0, 1, 0) },
+    uMoonColor: { value: new THREE.Color(0, 0, 0) },
     uWaterAbsorb: shared.uWaterAbsorb,
     uScatterShallow: shared.uScatterShallow,
     uScatterDeep: shared.uScatterDeep,

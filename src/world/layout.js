@@ -66,6 +66,21 @@ export const KARSTS = [
   { x: 2300, z: 1900, h: 240, r: 150, seed: 29, far: true },
 ];
 
+// Outdoor decorations (decorations.js); vegetation and the meadow keep these spots clear.
+export const DECOR = {
+  hammockPalm: { x: -10.6, z: 4.0, h: 7.2 },      // a second palm for the hammock (with the palm at -8.4, 6.2)
+  chairs: { x: -4.6, z: 9.9 },                     // two beach chairs and an umbrella
+  sandcastle: { x: -1.3, z: 14.1 },
+  tidePool: { x: 9.7, z: 10.3 },
+  garden: { x: 8.4, z: 4.2, w: 2.6, d: 1.7, yaw: 0.12 }, // a little flower garden with a picket fence
+  mailbox: { x: 2.75, z: 4.75 },
+  sign: { x: 6.75, z: 10.4 },
+};
+// circles (x, z, r) kept free of bushes and grass
+export const DECOR_CLEAR = [
+  [-9.5, 5.1, 1.7], [-4.6, 9.9, 1.8], [-1.3, 14.1, 1.0], [9.7, 10.3, 1.6], [8.4, 4.2, 2.0], [2.75, 4.75, 0.5], [6.75, 10.4, 0.6],
+];
+
 export const PLAYER = { eye: 1.6, radius: 0.26, walk: 1.6, jog: 3.2, stepUp: 0.36, maxWade: 0.5 };
 
 // Hut helpers in world coordinates.

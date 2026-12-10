@@ -5,7 +5,7 @@
 import * as THREE from 'three';
 import { PLAYER } from './layout.js';
 
-export function createControls({ camera, canvas, collision, getWaterHeight, raycastTargets = () => [] }) {
+export function createControls({ camera, canvas, collision, getWaterHeight, raycastTargets = () => [], onTap = null }) {
   const state = {
     x: 0, z: 0, feet: 0, yaw: 0, pitch: 0,   // yaw/pitch: where you want to look (input)
     viewYaw: 0, viewPitch: 0,                 // where the camera looks (eased toward yaw/pitch)
@@ -18,7 +18,7 @@ export function createControls({ camera, canvas, collision, getWaterHeight, rayc
   const keys = new Set();
   const isTyping = (e) => /INPUT|SELECT|TEXTAREA/.test(e.target?.tagName || '');
   window.addEventListener('keydown', (e) => {
-    if (isTyping(e)) return;
+    if (isTyping(e) || !state.enabled) return;
     keys.add(e.code);
     if (/^(Arrow|Space)/.test(e.code)) e.preventDefault();
     if (/^(Key[WASDQE]|Arrow)/.test(e.code)) state.target = null;
@@ -77,7 +77,7 @@ export function createControls({ camera, canvas, collision, getWaterHeight, rayc
     if (e.pointerId !== look.id) return;
     const tap = look.moved < 7 && performance.now() - look.t0 < 400;
     look.id = null;
-    if (tap && e.type === 'pointerup') walkToScreen(e.clientX, e.clientY);
+    if (tap && e.type === 'pointerup' && !(api.onTap && api.onTap(e.clientX, e.clientY))) walkToScreen(e.clientX, e.clientY);
   };
   canvas.addEventListener('pointerup', end);
   canvas.addEventListener('pointercancel', end);
@@ -191,5 +191,11 @@ export function createControls({ camera, canvas, collision, getWaterHeight, rayc
     apply(dt);
   }
 
-  return { state, update, teleport, walkToScreen, keys };
+  // Pause input (e.g. while the album viewer is open): held keys are released, the walk target dropped.
+  function setEnabled(on) {
+    state.enabled = on;
+    if (!on) { keys.clear(); state.target = null; stick.id = null; stick.x = stick.y = 0; look.id = null; joy.hidden = true; }
+  }
+  const api = { state, update, teleport, walkToScreen, keys, setEnabled, onTap };
+  return api;
 }
