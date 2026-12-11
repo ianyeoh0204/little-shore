@@ -3,7 +3,7 @@
 // Copy follows DESIGN §2: it says what is there ("14 moments"), never "of 30", no calendar with gaps.
 import { dayOf } from './photos.js';
 
-export function createAlbumViewer({ onOpen = () => {}, onClose = () => {} } = {}) {
+export function createAlbumViewer({ onOpen = () => {}, onClose = () => {}, onExport = null } = {}) {
   const root = document.createElement('div');
   root.id = 'albumView';
   root.hidden = true;
@@ -18,9 +18,15 @@ export function createAlbumViewer({ onOpen = () => {}, onClose = () => {} } = {}
           <h2 id="avTitle">—</h2>
           <p class="av-sub" id="avSub"></p>
         </div>
+        <div class="av-actions">
+        <button class="av-export" id="avExport" aria-label="Save this month's photos as a zip file" title="Save a copy of this month's photos (.zip)">
+          <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M12 4v11m0 0l-4.5-4.5M12 15l4.5-4.5M5 19h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>Export</span>
+        </button>
         <button class="av-close" id="avClose" aria-label="Close the album">
           <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
         </button>
+        </div>
       </header>
       <div class="av-grid" id="avGrid"></div>
       <div class="av-big" id="avBig" hidden>
@@ -54,7 +60,7 @@ export function createAlbumViewer({ onOpen = () => {}, onClose = () => {} } = {}
     const n = album.photos.length;
     index = ((i % n) + n) % n;
     const p = album.photos[index];
-    img.src = p.src;
+    img.src = p.fullSrc || p.src;
     img.alt = `A moment from ${fmtDay(p.t)}`;
     cap.textContent = fmtDay(p.t);
     grid.hidden = true;
@@ -99,6 +105,14 @@ export function createAlbumViewer({ onOpen = () => {}, onClose = () => {} } = {}
   }
 
   $('avClose').addEventListener('click', close);
+  const exportBtn = $('avExport');
+  exportBtn.hidden = !onExport;
+  exportBtn.addEventListener('click', async () => {
+    if (!album || exportBtn.disabled) return;
+    exportBtn.disabled = true;
+    exportBtn.querySelector('span').textContent = 'Preparing…';
+    try { await onExport(album); } finally { exportBtn.disabled = false; exportBtn.querySelector('span').textContent = 'Export'; }
+  });
   $('avBack').addEventListener('click', showGrid);
   $('avPrev').addEventListener('click', () => show(index - 1));
   $('avNext').addEventListener('click', () => show(index + 1));

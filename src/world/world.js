@@ -22,7 +22,7 @@ import { createDecorations } from './decorations.js';
 import { createSeaLife } from './sealife.js';
 import { createLife } from './life.js';
 import { createTrees } from './trees.js';
-import { TOON, toonify, toonifyTree } from './toon.js';
+import { TOON, toonify, toonifyTree, outdoorLights, outdoorLightsTree } from './toon.js';
 import { getMaterials } from './materials.js';
 import { createRoomEnvironment } from './roomenv.js';
 import { interiorMaterials } from './materials.js';
@@ -81,7 +81,7 @@ export function createWorld(canvas) {
   scene.add(trees.group);
   const decorations = createDecorations({ shared, collision, heightAt: terrain.heightAt, getWaterHeight, palms: veg.palms });
   scene.add(decorations.group);
-  const sealife = createSeaLife({ shared, heightAt: terrain.heightAt, getWaterHeight });
+  const sealife = createSeaLife({ shared, heightAt: terrain.heightAt, reefAt: terrain.reefAt, getWaterHeight, obstacles: collision.circles.filter((c) => c.r > 0.3) });
   scene.add(sealife.group);
   const life = createLife({ shared, heightAt: terrain.heightAt, bushSpots: veg.bushSpots });
   scene.add(life.group);
@@ -92,6 +92,10 @@ export function createWorld(canvas) {
   const lanternLight = new THREE.PointLight(0xffa860, 0, 9, 2);
   lanternLight.position.copy(hut.porchLampPos).add(new THREE.Vector3(0, -0.05, 0.05));
   scene.add(lanternLight);
+  // (first in the scene, so it is point light #0, and one room lamp #1: outdoor materials only evaluate those
+  // two — toon.js outdoorLights)
+  scene.attach(room.spillLight);
+  for (const l of [room.spillLight, lanternLight]) { scene.children.splice(scene.children.indexOf(l), 1); scene.children.unshift(l); }
   const nightLights = createNightLights({ hut, heightAt: terrain.heightAt, getWaterHeight, collision, bushSpots: veg.bushSpots });
   scene.add(nightLights.group);
   const mist = createMist();
@@ -108,6 +112,10 @@ export function createWorld(canvas) {
     toonifyTree(meadow.group, { ramp: 0.8, rim: 0.7 });
     toonifyTree(props.group);
     toonifyTree(nightLights.group);
+    // outdoor materials skip the room's lamps and window area light (materials shared with the hut/room excluded)
+    const keep = new Set([...Object.values(HM), ...interiorMaterials]);
+    outdoorLights(terrain.mesh.material);
+    for (const g of [veg.group, meadow.group, trees.group, decorations.group, sealife.group, life.group, props.group, nightLights.group]) outdoorLightsTree(g, keep);
   }
   const controls = createControls({
     camera, canvas, collision, getWaterHeight,
@@ -190,6 +198,25 @@ export function createWorld(canvas) {
   }
   let lastInputs = null;
 
+  // Month → album: a staged fold waits until you're inside and the photo board is in view (or force).
+  let foldQ = null;
+  const _wc = new THREE.Vector3(), _fwd = new THREE.Vector3();
+  function photoWallInView() {
+    room.photoWallCenter(_wc).sub(camera.position);
+    const d = _wc.length();
+    camera.getWorldDirection(_fwd);
+    return d < 7 && _fwd.dot(_wc.normalize()) > Math.cos((34 * Math.PI) / 180);
+  }
+  function checkFold() {
+    if (!foldQ || room.foldActive) return;
+    if (foldQ.force || (foldQ.ready && status.inside && status.insideBlend > 0.9 && photoWallInView())) {
+      const q = foldQ;
+      foldQ = null;
+      if (room.startFold(() => q.onDone?.())) q.onStart?.();
+      else q.onDone?.();
+    }
+  }
+
   // inputs: { date, pos (skyPositions), look (lookFor), weather, forceEnv }
   function update(dt, t, inputs) {
     lastInputs = inputs;
@@ -259,8 +286,9 @@ export function createWorld(canvas) {
     const envI = wantNight ? lampFill + dayFill * 0.5 : dayFill + lampFill * 0.5;
     for (const m of interiorMaterials) m.envMapIntensity = envI;
 
+    checkFold();
     props.update(t);
-    sealife.update(t, dt, p, S.dayLevel);
+    sealife.update(t, dt, p, S.dayLevel, { inside: status.insideBlend, camera });
     life.update(t, dt, p, S.dayLevel, look.rain);
     decorations.update(t, { lamps: room.lampLevel, player: tmpV.set(p.x, p.feet, p.z), viewPx: renderer.domElement.height, fov: camera.fov });
     meadow.update(night, p);
@@ -316,6 +344,23 @@ export function createWorld(canvas) {
       return room.pickAlbum(pickRay.ray);
     },
     hoverAlbum: (key) => room.hoverAlbum(key),
+    // Fold a month into its album: the board shows `images` (that month), the album `key` is already in the
+    // shelf list (setAlbums) but waits hidden; it plays once you're inside looking at the board (`ready` is
+    // set when the app is entered), or right away with force. onStart/onDone: callbacks.
+    queueFold({ key, images, onStart, onDone, force = false }) {
+      room.stageFold(images, key);
+      foldQ = { key, onStart, onDone, force, ready: false };
+    },
+    set foldReady(v) { if (foldQ) foldQ.ready = v; },
+    playFoldNow() { if (foldQ) foldQ.force = true; },
+    get foldPending() { return !!foldQ || room.foldActive; },
+    get foldActive() { return room.foldActive; },
+    // finish now (a tap or key skips it); a staged-but-unplayed fold is dropped with its end state shown
+    // (drop: a staged fold that hasn't started is just taken down, without its onDone)
+    skipFold({ drop = false } = {}) {
+      if (room.foldActive) { room.skipFold(); return; }
+      if (foldQ) { const q = foldQ; foldQ = null; room.skipFold(); if (!drop) q.onDone?.(); }
+    },
     onInsideChange(fn) { listeners.inside.add(fn); },
     get lastInputs() { return lastInputs; },
   };

@@ -320,20 +320,35 @@ export function createVegetation(shared, collision, heightAt) {
         placeLeaf('long', x + (rand() - 0.5) * 0.15, y + 0.05, z + (rand() - 0.5) * 0.15, yaw, 0.9 + rand() * 0.55, len, len * 0.5, 0.9, tint);
       }
     } else {
-      // round shrub: a dome of small leaves, with a few coral blossoms on top
-      const n = 40 + Math.floor(sz * 30);
+      // round shrub: an irregular cluster of leafy lobes (varied sizes, gaps between them) with
+      // coral blossoms on the outer, sunlit side
       const R = 0.55 * sz;
-      for (let k = 0; k < n; k++) {
-        const u = rand(), th = rand() * Math.PI * 2;
-        const el = Math.acos(1 - u * 1.1);
-        const px = x + Math.sin(el) * Math.cos(th) * R, pz = z + Math.sin(el) * Math.sin(th) * R, py = y + 0.15 + Math.cos(el) * R * 0.85;
-        placeLeaf('round', px, py, pz, th + Math.PI / 2 + (rand() - 0.5), el * 0.8 + rand() * 0.6, 0.2 + rand() * 0.1, 0.17, 0.2, tint);
+      const nLobes = 3 + Math.floor(rand() * 3);
+      const lobes = [];
+      for (let l = 0; l < nLobes; l++) {
+        const a = rand() * Math.PI * 2, d = l === 0 ? 0 : R * (0.35 + rand() * 0.4);
+        const r = R * (l === 0 ? 0.7 + rand() * 0.15 : 0.4 + rand() * 0.3);
+        lobes.push([x + Math.cos(a) * d, y + 0.12 + r * 0.75 + (l === 0 ? R * 0.15 : rand() * R * 0.35), z + Math.sin(a) * d, r]);
+      }
+      const area = lobes.reduce((s2, L2) => s2 + L2[3] * L2[3], 0);
+      const total = 46 + Math.floor(sz * 34);
+      for (const [lx, ly, lz, r] of lobes) {
+        const n = Math.max(8, Math.round((total * r * r) / area));
+        for (let k = 0; k < n; k++) {
+          const u = rand(), th = rand() * Math.PI * 2;
+          const el = Math.acos(1 - u * 1.35);
+          const rr = r * (0.9 + rand() * 0.22);
+          const px = lx + Math.sin(el) * Math.cos(th) * rr, pz = lz + Math.sin(el) * Math.sin(th) * rr, py = ly + Math.cos(el) * rr * 0.82;
+          if (py < y + 0.04) continue;
+          placeLeaf('round', px, py, pz, th + Math.PI / 2 + (rand() - 0.5), el * 0.8 + rand() * 0.6, 0.2 + rand() * 0.12, 0.17 + rand() * 0.04, 0.2, tint);
+        }
       }
       const fc = [new THREE.Color(0.96, 0.38, 0.36), new THREE.Color(1.0, 0.6, 0.62), new THREE.Color(1.0, 0.85, 0.45)][Math.floor(rand() * 3)];
-      for (let k = 0; k < 6 + sz * 5; k++) {
-        const th = rand() * Math.PI * 2, el = rand() * 1.1;
-        const g = new THREE.IcosahedronGeometry(0.045, 0).scale(1, 0.55, 1);
-        g.translate(x + Math.sin(el) * Math.cos(th) * R * 1.02, y + 0.17 + Math.cos(el) * R * 0.87, z + Math.sin(el) * Math.sin(th) * R * 1.02);
+      for (let k = 0; k < 7 + sz * 6; k++) {
+        const [lx, ly, lz, r] = lobes[Math.floor(rand() * lobes.length)];
+        const th = rand() * Math.PI * 2, el = rand() * 1.25;
+        const g = new THREE.IcosahedronGeometry(0.05, 0).scale(1, 0.55, 1);
+        g.translate(lx + Math.sin(el) * Math.cos(th) * r * 1.03, ly + Math.cos(el) * r * 0.84, lz + Math.sin(el) * Math.sin(th) * r * 1.03);
         const col = new Float32Array(g.attributes.position.count * 3);
         for (let i = 0; i < col.length; i += 3) { col[i] = fc.r; col[i + 1] = fc.g; col[i + 2] = fc.b; }
         g.setAttribute('color', new THREE.BufferAttribute(col, 3));

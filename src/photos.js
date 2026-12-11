@@ -1,39 +1,140 @@
-// Photos on this phone (localStorage for now; version 1 moves this to IndexedDB with export).
-// Each photo is { src (data URL), t (ms timestamp) }. The current month's photos hang on the wall; every
-// earlier month becomes an album on the shelf (DESIGN §3: "When a month ends …"). A day begins at real
-// sunrise (DESIGN §3), so a photo taken before sunrise on the 1st still belongs to the month before.
+// Photos on this phone only (DESIGN §10): IndexedDB, two sizes per moment — the painted ~320 px polaroid
+// for the wall, and the photo as taken (up to 1024 px) for the album viewer and "Export my month".
+// Loaded once into memory at start (initPhotos), so organize() stays synchronous. The browser is asked
+// once to keep the storage persistent. No cap on how many. Old localStorage photos (v1: bare data URLs,
+// v2: [{src, t}]) move over once; the old keys are removed only after the move has been written.
+// Each photo is { id, t (ms timestamp), src (wall image URL), fullSrc (large image URL), blob, full }.
+// The current month's photos hang on the wall; every earlier month becomes an album on the shelf
+// (DESIGN §3: "When a month ends …"). A day begins at real sunrise (DESIGN §3), so a photo taken before
+// sunrise on the 1st still belongs to the month before.
 // Demo photos (demo.js) are generated in memory and only an on/off flag is stored: they never mix with,
 // and can always be removed without touching, real photos.
 import SunCalc from 'suncalc';
 import { SEOUL } from './time.js';
 import { demoPhotos } from './demo.js';
+import { makeZip } from './zip.js';
 
 const KEY_V1 = 'little-shore-photos-v1'; // old format: a bare list of data URLs (no dates)
-const KEY = 'little-shore-photos-v2';
+const KEY = 'little-shore-photos-v2';     // old format: [{ src (data URL), t }]
 const DEMO_KEY = 'little-shore-demo';
 const SEEN_KEY = 'little-shore-albums-seen';
-const MAX = 124; // about four months of daily photos at the wall size (~30 KB each)
+const PERSIST_KEY = 'little-shore-persist-asked';
+const DB_NAME = 'little-shore', DB_VERSION = 1, STORE = 'photos';
 
 const read = (k, fallback) => { try { const v = JSON.parse(localStorage.getItem(k)); return v ?? fallback; } catch { return fallback; } };
 const write = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } };
 
-// One-time migration of the old undated list: those photos count as this month's.
-function migrate() {
-  const old = read(KEY_V1, null);
-  if (!Array.isArray(old)) return;
-  const now = Date.now();
-  const list = [...read(KEY, []), ...old.map((src, i) => ({ src, t: now - (old.length - i) * 60000 }))];
-  if (write(KEY, list.slice(-MAX))) { try { localStorage.removeItem(KEY_V1); } catch { /* ignore */ } }
-}
-migrate();
+let db = null;    // IDBDatabase, or null when IndexedDB is unavailable (photos then last this session only)
+let real = [];    // in-memory list, oldest first
+let ready = null;
 
-export function loadPhotos() {
-  const list = read(KEY, []);
-  return Array.isArray(list) ? list.filter((p) => p && typeof p.src === 'string') : [];
+function openDB() {
+  return new Promise((resolve, reject) => {
+    if (!('indexedDB' in window)) { reject(new Error('no IndexedDB')); return; }
+    const r = indexedDB.open(DB_NAME, DB_VERSION);
+    r.onupgradeneeded = () => { const d = r.result; if (!d.objectStoreNames.contains(STORE)) d.createObjectStore(STORE, { keyPath: 'id', autoIncrement: true }); };
+    r.onsuccess = () => resolve(r.result);
+    r.onerror = () => reject(r.error || new Error('IndexedDB open failed'));
+    r.onblocked = () => reject(new Error('IndexedDB blocked'));
+  });
+}
+const reqP = (r) => new Promise((resolve, reject) => { r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
+const txDone = (tx) => new Promise((resolve, reject) => { tx.oncomplete = () => resolve(); tx.onerror = tx.onabort = () => reject(tx.error || new Error('transaction failed')); });
+
+function dataUrlToBlob(u) {
+  const i = u.indexOf(',');
+  const mime = /^data:([^;,]+)/.exec(u)?.[1] || 'image/jpeg';
+  const bin = atob(u.slice(i + 1));
+  const a = new Uint8Array(bin.length);
+  for (let k = 0; k < bin.length; k++) a[k] = bin.charCodeAt(k);
+  return new Blob([a], { type: mime });
+}
+const canvasBlob = (c, type, q) => new Promise((resolve) => c.toBlob((b) => resolve(b), type, q));
+function toItem({ id, t, blob, full = null }) {
+  const src = URL.createObjectURL(blob);
+  return { id, t, blob, full, src, fullSrc: full ? URL.createObjectURL(full) : src };
+}
+function release(p) {
+  if (p.src?.startsWith('blob:')) URL.revokeObjectURL(p.src);
+  if (p.fullSrc && p.fullSrc !== p.src && p.fullSrc.startsWith('blob:')) URL.revokeObjectURL(p.fullSrc);
 }
 
-export function clearPhotos() {
+// the old localStorage photos (v2 list plus any v1 leftovers, which count as this month's)
+function legacyPhotos() {
+  const v2 = read(KEY, []);
+  const list = Array.isArray(v2) ? v2.filter((p) => p && typeof p.src === 'string' && p.src.startsWith('data:')) : [];
+  const v1 = read(KEY_V1, null);
+  if (Array.isArray(v1)) {
+    const now = Date.now();
+    v1.forEach((src, i) => { if (typeof src === 'string' && src.startsWith('data:')) list.push({ src, t: now - (v1.length - i) * 60000 }); });
+  }
+  return list;
+}
+
+// Ask the browser, once, to keep this storage (so photos aren't cleared under storage pressure).
+async function askPersist() {
+  if (read(PERSIST_KEY, false)) return;
+  write(PERSIST_KEY, true);
+  try {
+    if (navigator.storage?.persisted && await navigator.storage.persisted()) return;
+    await navigator.storage?.persist?.();
+  } catch { /* not supported */ }
+}
+
+// Opens the store, moves old photos over, loads everything into memory. Safe to call more than once.
+export function initPhotos() {
+  if (ready) return ready;
+  ready = (async () => {
+    try { db = await openDB(); } catch { db = null; }
+    const legacy = legacyPhotos();
+    if (!db) {
+      // (no IndexedDB, e.g. some private modes: show the old photos for this session and leave them where they are)
+      real = legacy.map((p, i) => ({ id: `ls${i}`, t: p.t, src: p.src, fullSrc: p.src, blob: null, full: null }));
+      return;
+    }
+    if (legacy.length) {
+      try {
+        // decode everything first (a damaged entry is skipped), then write it all in one transaction
+        const recs = [];
+        for (const p of legacy) { try { recs.push({ t: p.t, blob: dataUrlToBlob(p.src), full: null }); } catch { /* unreadable: skip */ } }
+        const tx = db.transaction(STORE, 'readwrite');
+        const done = txDone(tx);
+        const st = tx.objectStore(STORE);
+        for (const r of recs) st.add(r);
+        await done;
+        try { localStorage.removeItem(KEY); localStorage.removeItem(KEY_V1); } catch { /* ignore */ }
+      } catch (e) { console.warn('photos: migration failed, keeping the old copy', e); }
+    }
+    try {
+      const recs = await reqP(db.transaction(STORE).objectStore(STORE).getAll());
+      real = recs.filter((r) => r && r.blob).sort((a, b) => a.t - b.t).map(toItem);
+    } catch (e) { console.warn('photos: could not read', e); real = []; }
+    if (real.length) askPersist();
+  })();
+  return ready;
+}
+
+export function loadPhotos() { return real; }
+
+export async function clearPhotos() {
+  await initPhotos();
+  real.forEach(release);
+  real = [];
   try { localStorage.removeItem(KEY); localStorage.removeItem(KEY_V1); } catch { /* storage blocked */ }
+  if (db) {
+    const tx = db.transaction(STORE, 'readwrite');
+    const done = txDone(tx);
+    tx.objectStore(STORE).clear();
+    await done;
+  }
+}
+
+// (for testing) remove one photo by id
+export async function removePhoto(id) {
+  await initPhotos();
+  const i = real.findIndex((p) => p.id === id);
+  if (i >= 0) { release(real[i]); real.splice(i, 1); }
+  if (db) { const tx = db.transaction(STORE, 'readwrite'); const done = txDone(tx); tx.objectStore(STORE).delete(id); await done; }
 }
 
 export const demoEnabled = () => read(DEMO_KEY, false) === true;
@@ -55,9 +156,9 @@ const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 
 // Returns { wall: [photo], albums: [{ key, name, year, photos, demo }], newAlbums: [key] }
 export function organize(now = new Date()) {
   const current = monthKey(dayOf(now.getTime()));
-  const real = loadPhotos().map((p) => ({ ...p, demo: false }));
+  const mine = real.map((p) => ({ ...p, demo: false }));
   const demo = demoEnabled() ? demoPhotos(now) : [];
-  const all = [...demo, ...real].sort((a, b) => a.t - b.t);
+  const all = [...demo, ...mine].sort((a, b) => a.t - b.t);
   const wall = [];
   const groups = new Map();
   for (const p of all) {
@@ -96,12 +197,45 @@ function paintedLook(src, size = 320) {
   return c;
 }
 
-// Adds a photo taken now; returns whether this browser kept a copy.
-export function addPhoto(srcCanvas, now = new Date()) {
-  const src = paintedLook(srcCanvas).toDataURL('image/jpeg', 0.82);
-  const list = [...loadPhotos(), { src, t: now.getTime() }].slice(-MAX);
-  return { saved: write(KEY, list) };
+// Adds a photo taken now; resolves to whether this browser kept a copy.
+export async function addPhoto(srcCanvas, now = new Date()) {
+  await initPhotos();
+  const blob = await canvasBlob(paintedLook(srcCanvas), 'image/jpeg', 0.82);
+  const full = await canvasBlob(srcCanvas, 'image/jpeg', 0.9);
+  const rec = { t: now.getTime(), blob, full };
+  if (db) {
+    try {
+      const tx = db.transaction(STORE, 'readwrite');
+      const done = txDone(tx);
+      rec.id = await reqP(tx.objectStore(STORE).add(rec));
+      await done;
+      real.push(toItem(rec));
+      askPersist();
+      return { saved: true };
+    } catch (e) { console.warn('photos: could not save', e); }
+  }
+  rec.id = `mem${Date.now()}`;
+  real.push(toItem(rec));
+  return { saved: false };
 }
+
+const pad = (n) => String(n).padStart(2, '0');
+// A .zip of a month's moments (the large copies when there are some), named by day:
+// { blob, filename: 'little-shore-2026-11.zip', count }. Building it saves nothing.
+export async function monthZip(key, photos) {
+  const files = [], used = new Map();
+  for (const p of photos) {
+    const b = p.full || p.blob || await (await fetch(p.fullSrc || p.src)).blob();
+    const d = dayOf(p.t);
+    const base = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    const n = (used.get(base) || 0) + 1;
+    used.set(base, n);
+    const ext = b.type === 'image/png' ? 'png' : 'jpg';
+    files.push({ name: `${base}${n > 1 ? `-${n}` : ''}.${ext}`, data: new Uint8Array(await b.arrayBuffer()), date: new Date(p.t) });
+  }
+  return { blob: makeZip(files), filename: `little-shore-${key}.zip`, count: files.length };
+}
+export { monthKey };
 
 // data URLs → loaded <img> elements (failed ones dropped); cached so re-organizing is cheap.
 const imgCache = new Map();

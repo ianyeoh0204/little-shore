@@ -67,3 +67,51 @@ export function toonifyTree(obj, opts) {
     for (const m of Array.isArray(o.material) ? o.material : [o.material]) toonify(m, opts);
   });
 }
+
+// Outdoor materials only see the outdoor lights. The room's lamps and its window area light sit inside the
+// hut, but every lit pixel outside would still evaluate all of them: four point lights plus an LTC area light
+// across the whole beach. Here the point-light loop stops after the first two point lights (world.js keeps
+// the porch lantern first and one room lamp second; that lamp's warm spill onto the sand and bushes round
+// the hut is scaled up to stand in for all of them) and the area-light block is dropped.
+// Interior/shared hut materials are never patched.
+const BEGIN = THREE.ShaderChunk.lights_fragment_begin;
+const POINT_LOOP = 'for ( int i = 0; i < NUM_POINT_LIGHTS; i ++ ) {';
+const POINT_INFO = 'getPointLightInfo( pointLight, geometryPosition, directLight );';
+const AREA_IF = '#if ( NUM_RECT_AREA_LIGHTS > 0 ) && defined( RE_Direct_RectArea )';
+export const OUTDOOR_SPILL = { value: 3.0 }; // (the one room lamp outdoors stands in for the room's lamps)
+function outdoorBegin() {
+  const a = BEGIN.indexOf('#pragma unroll_loop_start', BEGIN.indexOf('#if ( NUM_POINT_LIGHTS > 0 )'));
+  const b = BEGIN.indexOf('#pragma unroll_loop_end', a) + '#pragma unroll_loop_end'.length;
+  const loop = BEGIN.slice(a, b);
+  if (a < 0 || !loop.includes(POINT_LOOP) || !loop.includes(POINT_INFO) || !BEGIN.includes(AREA_IF)) return null;
+  const two = loop.replace(POINT_LOOP, 'for ( int i = 0; i < 2; i ++ ) {')
+    .replace(POINT_INFO, `${POINT_INFO}\n\t\t#if UNROLLED_LOOP_INDEX == 1\n\t\tdirectLight.color *= lsOutdoorSpill;\n\t\t#endif`);
+  const one = loop.replace(POINT_LOOP, 'for ( int i = 0; i < 1; i ++ ) {');
+  return BEGIN.slice(0, a) + `#if NUM_POINT_LIGHTS >= 2\n${two}\n#else\n${one}\n#endif` + BEGIN.slice(b).replace(AREA_IF, '#if 0');
+}
+const OUTDOOR_BEGIN = outdoorBegin();
+if (!OUTDOOR_BEGIN) console.warn('toon: three.js lights chunk changed; outdoor light culling disabled');
+
+export function outdoorLights(mat) {
+  if (!OUTDOOR_BEGIN || !mat || mat.userData.outdoorLights || !mat.isMeshStandardMaterial) return mat;
+  mat.userData.outdoorLights = true;
+  const prev = mat.onBeforeCompile;
+  const prevKey = mat.customProgramCacheKey.call(mat);
+  mat.onBeforeCompile = function (sh, r) {
+    prev.call(this, sh, r);
+    sh.uniforms.lsOutdoorSpill = OUTDOOR_SPILL;
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform float lsOutdoorSpill;')
+      .replace('#include <lights_fragment_begin>', OUTDOOR_BEGIN);
+  };
+  mat.customProgramCacheKey = () => `${prevKey}|outL`;
+  mat.needsUpdate = true;
+  return mat;
+}
+// every MeshStandardMaterial under obj, except those in `skip` (materials shared with the interior)
+export function outdoorLightsTree(obj, skip = new Set()) {
+  obj.traverse((o) => {
+    if (!o.isMesh) return;
+    for (const m of Array.isArray(o.material) ? o.material : [o.material]) if (!skip.has(m)) outdoorLights(m);
+  });
+}

@@ -12,7 +12,7 @@ import { HUT, PIER, DECOR } from './layout.js';
 import { mulberry32, makeValue3, fbm3 } from './noise.js';
 import { createGlow } from './glow.js';
 import { toonify } from './toon.js';
-import { QUALITY } from './quality.js';
+import { QUALITY, onQualityChange } from './quality.js';
 
 const _e = new THREE.Euler(), _q = new THREE.Quaternion(), _p = new THREE.Vector3(), _s = new THREE.Vector3();
 function M(x, y, z, rx = 0, ry = 0, rz = 0, sx = 1, sy = sx, sz = sx) {
@@ -544,7 +544,7 @@ totalEmissiveRadiance += (vPart > 0.5 && vPart < 1.5 ? diffuseColor.rgb * 0.12 *
     };
     fmat.customProgramCacheKey = () => 'ls-garden-flower';
     toonify(fmat, { rim: 0.6 });
-    const NF = Math.round(130 * (QUALITY.level === 'low' ? 0.6 : 1));
+    const NF = 130; // (Low draws the first 60%, set at runtime below)
     gardenFlowers = new THREE.InstancedMesh(fgeo, fmat, NF);
     const pal = [0xff6f8e, 0xffb347, 0xfff1a8, 0xff8fc8, 0xc8a0ff, 0xff5a5a, 0xffffff, 0x8fd0ff];
     const col = new THREE.Color();
@@ -562,6 +562,9 @@ totalEmissiveRadiance += (vPart > 0.5 && vPart < 1.5 ? diffuseColor.rgb * 0.12 *
     gardenFlowers.receiveShadow = true;
     gardenFlowers.computeBoundingSphere();
     group.add(gardenFlowers);
+    const fq = () => { gardenFlowers.count = Math.round(NF * (QUALITY.level === 'low' ? 0.6 : 1)); };
+    fq();
+    onQualityChange(fq);
     // leafy blobs at the corners of the bed, inside the fence
     for (const [lx, lz] of [[-hw + 0.3, -hd + 0.28], [hw - 0.3, hd - 0.28], [hw - 0.35, -hd + 0.3]]) {
       const [x, z] = L(lx, lz);

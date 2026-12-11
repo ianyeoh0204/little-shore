@@ -152,6 +152,8 @@ export function createAlbumShelf(row) {
   return {
     group,
     setAlbums,
+    // the holder (a Group with the album mesh as its child) for an album key, or null
+    holderFor(key) { return items.find((it) => it.children[0]?.userData.albumKey === key) ?? null; },
     // ray: a THREE.Ray in world space → album key or null (within reach)
     pick(worldRay, maxDist = 4.5) {
       if (!items.length) return null;

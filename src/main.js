@@ -4,7 +4,8 @@ import { setQualityLevel, QUALITY } from './world/quality.js';
 import { lookFor, skyPositions } from './time.js';
 import { Ambience } from './audio.js';
 import { startCamera, stopCamera, grabFrame, fileToCanvas } from './capture.js';
-import { addPhoto, clearPhotos, urlsToImages, srcToImage, organize, setDemo, demoEnabled } from './photos.js';
+import { initPhotos, addPhoto, clearPhotos, removePhoto, loadPhotos, urlsToImages, srcToImage, organize, setDemo, demoEnabled, monthZip, monthKey, dayOf } from './photos.js';
+import { downloadBlob } from './zip.js';
 import { createAlbumViewer } from './albumview.js';
 
 const $ = (id) => document.getElementById(id);
@@ -28,24 +29,63 @@ const ambience = new Ambience();
 world.onInsideChange((inside) => ambience.setIndoor(inside));
 
 // --- Photos: this month on the wall, earlier months as albums on the shelf ---
-let photoCount = 0, albums = [];
+let photoCount = 0, albums = [], wallPhotos = [];
 const photoNow = () => settings.photoDate ?? new Date(); // (__debug.photosAt can pretend it's another day)
-let pendingAlbumNote = null;
-async function refreshPhotos({ announce = true } = {}) {
+let pendingAlbumNote = null, queuedFold = null;
+const entered = () => $('intro').classList.contains('gone');
+const calmMotion = () => !settings.motion || matchMedia('(prefers-reduced-motion: reduce)').matches;
+function showAlbumNote() {
+  if (!pendingAlbumNote) return;
+  const note = pendingAlbumNote;
+  pendingAlbumNote = null;
+  toast(note);
+}
+// forceFold: fold the newest album now (testing / __debug.rollover), even a sample one
+async function refreshPhotos({ announce = true, forceFold = false } = {}) {
+  await initPhotos();
+  // a fold still waiting to be seen is taken down and queued again on top of the new state (e.g. today's
+  // photo taken before you looked at the board); one already playing just finishes
+  let requeue = null;
+  if (world.foldPending) {
+    if (!world.foldActive) requeue = queuedFold;
+    world.skipFold({ drop: !world.foldActive });
+  }
   const o = organize(photoNow());
   photoCount = o.wall.length;
+  wallPhotos = o.wall;
   albums = o.albums;
-  world.setPhotos(await urlsToImages(o.wall.map((p) => p.src)));
+  const wallImages = await urlsToImages(o.wall.map((p) => p.src));
+  world.setPhotos(wallImages);
   // cover: the month's first moment
   const covers = await Promise.all(albums.map((a) => srcToImage(a.photos[0].src)));
   world.setAlbums(albums.map((a, i) => ({ key: a.key, name: a.name, year: a.year, cover: covers[i] })));
-  if (announce && o.newAlbums.length) {
-    const a = albums.find((x) => x.key === o.newAlbums[0]);
-    pendingAlbumNote = `${a.name}’s moments are now an album on the shelf.`;
-    if ($('intro').classList.contains('gone')) { toast(pendingAlbumNote); pendingAlbumNote = null; }
-  }
+  const foldKey = forceFold ? albums[0]?.key : announce && o.newAlbums.length ? o.newAlbums[0] : albums.some((x) => x.key === requeue) ? requeue : null;
+  if (!foldKey) return;
+  queuedFold = foldKey;
+  const a = albums.find((x) => x.key === foldKey);
+  pendingAlbumNote = `${a.name}’s moments are now an album on the shelf.`;
+  if (calmMotion()) { if (entered()) showAlbumNote(); return; }
+  // The month gently folds into its album: the board shows that month again until you're inside looking at
+  // it, then its polaroids gather and fly to the shelf (a tap or key skips it). The note follows.
+  world.queueFold({
+    key: foldKey,
+    images: await urlsToImages(a.photos.slice(-world.room.photoSlots).map((p) => p.src)),
+    onStart: () => ambience.fold(2.55),
+    onDone: () => { queuedFold = null; world.setPhotos(wallImages); setTimeout(showAlbumNote, 400); },
+  });
+  if (entered()) world.foldReady = true;
 }
-refreshPhotos();
+refreshPhotos().catch((e) => report('photos: ' + e.message));
+
+// --- Export my month: a .zip of the moments, made on this phone ---
+async function exportMoments(key, photos) {
+  if (!photos.length) { toast('No moments to save yet.'); return null; }
+  const z = await monthZip(key, photos);
+  downloadBlob(z.blob, z.filename);
+  toast(`Saved ${z.count} ${z.count === 1 ? 'moment' : 'moments'} as ${z.filename}.`);
+  return z;
+}
+const currentMonthKey = () => monthKey(dayOf(photoNow().getTime()));
 
 // --- Sizing ---
 const resize = () => world.resize(settings.dprCap);
@@ -104,8 +144,14 @@ function stepIn(withStroll = false) {
   $('intro').classList.add('gone');
   if (withStroll) setTimeout(() => world.stroll.start(), 900);
   else showHint();
-  if (pendingAlbumNote) { const note = pendingAlbumNote; pendingAlbumNote = null; setTimeout(() => toast(note), 2500); }
+  // a month that just became an album folds once you look at the board; the note comes with it (or soon anyway)
+  world.foldReady = true;
+  if (pendingAlbumNote) setTimeout(() => { if (!world.foldActive) showAlbumNote(); }, world.foldPending ? 12000 : 2500);
 }
+// any tap or key skips the fold animation
+const skipFold = () => { if (world.foldActive) world.skipFold(); };
+canvas.addEventListener('pointerdown', skipFold);
+window.addEventListener('keydown', skipFold);
 $('enter').addEventListener('click', () => stepIn(false));
 $('enterStroll').addEventListener('click', () => stepIn(true));
 
@@ -135,7 +181,7 @@ function closeCapture() {
   $('captureView').hidden = true;
 }
 async function pinPhoto(src) {
-  const { saved } = addPhoto(src, photoNow());
+  const { saved } = await addPhoto(src, photoNow());
   await refreshPhotos();
   toast(saved ? 'Pinned to the board in your hut.' : 'Pinned to the board in your hut (this browser can’t keep a copy).');
 }
@@ -179,8 +225,9 @@ $('fileFallback').addEventListener('change', async (e) => {
     report(err.message);
   }
 });
+$('exportMonth')?.addEventListener('click', () => exportMoments(currentMonthKey(), wallPhotos).catch((e) => report('export: ' + e.message)));
 $('clearPhotos').addEventListener('click', async () => {
-  clearPhotos();
+  await clearPhotos();
   await refreshPhotos();
   toast('Test photos cleared.');
 });
@@ -199,6 +246,7 @@ $('demoOff').addEventListener('click', async () => {
 const viewer = createAlbumViewer({
   onOpen: () => { world.stroll.stop(); world.controls.setEnabled(false); world.hoverAlbum(null); canvas.style.cursor = ''; },
   onClose: () => world.controls.setEnabled(true),
+  onExport: (a) => exportMoments(a.key, a.photos).catch((e) => report('export: ' + e.message)),
 });
 function openAlbum(key) {
   const a = albums.find((x) => x.key === key);
@@ -329,6 +377,20 @@ window.__debug = {
   openAlbum(i = 0) { const a = albums[i]; if (a) viewer.open(a); return a?.key ?? null; },
   // Pretend "now" is another date for the wall/album split (e.g. '2027-01-02T09:00'); photosAt() resets.
   async photosAt(dateStr) { settings.photoDate = dateStr ? new Date(dateStr) : undefined; await refreshPhotos(); return { wall: photoCount, albums: albums.map((a) => `${a.key} ${a.photos.length}${a.demo ? ' demo' : ''}`) }; },
+  // Pretend the month has turned (default: the 1st of next month, 10:00) and fold the newest album into
+  // the shelf; { now: true } plays it right away instead of waiting until the board is in view.
+  async rollover(dateStr, { now = false } = {}) {
+    const d = dateStr ? new Date(dateStr) : (() => { const n = photoNow(); return new Date(n.getFullYear(), n.getMonth() + 1, 1, 10); })();
+    settings.photoDate = d;
+    await refreshPhotos({ forceFold: true });
+    world.foldReady = true;
+    if (now) world.playFoldNow();
+    return { date: d.toISOString(), wall: photoCount, folding: albums[0]?.key ?? null, pending: world.foldPending };
+  },
+  // Export without saving a file: { blob, filename, count } for album i (or the wall when i is 'wall').
+  async zipFor(i = 0) { if (i === 'wall') return monthZip(currentMonthKey(), wallPhotos); const a = albums[i]; return a ? monthZip(a.key, a.photos) : null; },
+  get realPhotos() { return loadPhotos().map((p) => ({ id: p.id, t: p.t })); },
+  async removePhoto(id) { await removePhoto(id); await refreshPhotos({ announce: false }); },
   // Hide the app UI (for clean screenshots); show it again with hideUI(false).
   hideUI(hide = true) {
     for (const id of ['intro', 'topbar', 'bottom', 'testPanel', 'hint', 'toast', 'albumView']) { const e = $(id); if (e) e.style.visibility = hide ? 'hidden' : ''; }

@@ -434,6 +434,7 @@ export function createRoom(collision, shared) {
     clip.position.set(0, 0, 0.004);
     clip.castShadow = true;
     g.add(clip);
+    g.userData.clip = clip;
     photoGroup.add(g);
     return g;
   }
@@ -478,6 +479,7 @@ export function createRoom(collision, shared) {
       const x = sx + (rand() - 0.5) * 0.02;
       const g = hang(item, x, at(x), 0.16 * sc, (rand() - 0.5) * 0.08);
       g.position.z += newest ? 0.004 : i * 0.0003;
+      g.userData.photo = true;
     });
     // With an empty or nearly empty board, a few small paper keepsakes hang on the twine too.
     const keep = list.length === 0 ? [['sketch', -0.48], ['leaf', 0.0], ['shell', 0.5]] : list.length <= 2 ? [['sketch', -0.72], ['shell', 0.72]] : [];
@@ -747,6 +749,93 @@ transformed.y += 0.02 * fr * uWind * gust;`);
 
   const sunLocal = new THREE.Vector3();
   const _warmBulb = new THREE.Color(1, 0.62, 0.3);
+  // ================= Month → album: the wall's polaroids gather and fly to the shelf =================
+  // stageFold(images, key): the board shows that month's photos and its album waits off the shelf;
+  // startFold(onDone): ~2.6 s — the polaroids unclip one by one and gather into a neat stack in front of the
+  // board, the stack becomes the album (it grows round them), and the album glides in a soft arc to its
+  // place on the shelf. skipFold() jumps to the end. Driven from update(dt), so it pauses with the app.
+  const fold = { stage: null, t: 0, cards: [], flyer: null, holder: null, onDone: null, active: false, from: null };
+  const _fm = new THREE.Matrix4(), _fp = new THREE.Vector3(), _fq = new THREE.Quaternion(), _fs = new THREE.Vector3();
+  const ease = (x) => { x = Math.min(1, Math.max(0, x)); return x * x * (3 - 2 * x); };
+  function stageFold(images, key) {
+    endFold(false);
+    setPhotos(images);
+    const holder = albumShelf.holderFor(key);
+    if (holder) holder.visible = false;
+    fold.stage = { key, holder };
+  }
+  function startFold(onDone) {
+    if (!fold.stage || fold.active) return false;
+    const { holder } = fold.stage;
+    fold.cards = photoGroup.children.filter((g) => g.userData.photo).map((g, i, all) => {
+      // the peg stays on the twine; the polaroid lifts off
+      const clip = g.userData.clip;
+      if (clip) photoGroup.attach(clip);
+      return { g, i, n: all.length, p0: g.position.clone(), r0: g.rotation.z, s0: g.children[0].scale.x };
+    });
+    fold.t = 0; fold.onDone = onDone; fold.active = true; fold.holder = holder;
+    // the album that will fly: a copy of the (hidden) one on the shelf
+    if (holder) {
+      const m = holder.children[0];
+      fold.flyer = new THREE.Mesh(m.geometry, m.material);
+      fold.flyer.castShadow = true;
+      root.add(fold.flyer);
+      fold.flyer.visible = false;
+      root.updateMatrixWorld(true);
+      // start: in front of the board, cover facing into the room; end: its place on the shelf
+      const start = new THREE.Vector3(0, 0.1, 0.52);
+      photoGroup.localToWorld(start); root.worldToLocal(start);
+      _fm.copy(root.matrixWorld).invert().multiply(m.matrixWorld).decompose(_fp, _fq, _fs);
+      fold.from = { p: start, q: new THREE.Quaternion().setFromEuler(new THREE.Euler(0, -Math.PI / 2 + STACK_TURN, 0)), to: _fp.clone(), tq: _fq.clone() };
+    }
+    return true;
+  }
+  function endFold(callDone = true) {
+    if (!fold.active && !fold.stage) return;
+    if (fold.flyer) { root.remove(fold.flyer); fold.flyer = null; }
+    if (fold.holder) fold.holder.visible = true;
+    else if (fold.stage?.holder) fold.stage.holder.visible = true;
+    const done = fold.onDone;
+    Object.assign(fold, { stage: null, active: false, cards: [], holder: null, onDone: null, t: 0 });
+    if (callDone && done) done();
+  }
+  const STACK = new THREE.Vector3(0, -0.06, 0.5), STACK_TURN = 0.45; // (turned a little toward the room)
+  function updateFold(dt) {
+    if (!fold.active) return;
+    fold.t += dt;
+    const t = fold.t;
+    // 1) gather (0 – 1.25 s): each polaroid lifts off in turn and floats into the stack
+    for (const c of fold.cards) {
+      const d = (c.i / Math.max(1, c.n - 1)) * 0.45;
+      const k = ease((t - d) / 0.8);
+      const lift = Math.sin(Math.PI * k) * 0.12;
+      // (a loosely squared stack: each one a touch off from the last)
+      const fx = (c.i % 3 - 1) * 0.012, fy = ((c.i * 7) % 5 - 2) * 0.006;
+      c.g.position.set(
+        THREE.MathUtils.lerp(c.p0.x, STACK.x + fx, k),
+        THREE.MathUtils.lerp(c.p0.y, STACK.y + 0.16 + fy, k) + lift * 0.4,
+        THREE.MathUtils.lerp(c.p0.z, STACK.z + c.i * 0.004, k) + lift,
+      );
+      c.g.rotation.z = THREE.MathUtils.lerp(c.r0, (c.i % 2 ? 0.05 : -0.04), k);
+      c.g.rotation.y = STACK_TURN * k;
+      // 2) into the album (1.25 – 1.65 s): the stack shrinks into the growing book
+      const s = 1 - ease((t - 1.25) / 0.4);
+      c.g.children[0].scale.setScalar(c.s0 * Math.max(s, 0.001));
+      c.g.visible = s > 0.01;
+    }
+    const F = fold.flyer, A = fold.from;
+    if (F && A) {
+      const grow = ease((t - 1.15) / 0.45);
+      const fly = ease((t - 1.7) / 1.0);
+      F.visible = grow > 0.01;
+      F.position.lerpVectors(A.p, A.to, fly);
+      F.position.y += Math.sin(Math.PI * fly) * 0.35;
+      F.quaternion.slerpQuaternions(A.q, A.tq, fly);
+      F.scale.setScalar(THREE.MathUtils.lerp(0.4, 1, grow) * (1 + 0.06 * Math.sin(Math.PI * fly)));
+    }
+    if (t >= 2.75) endFold(true);
+  }
+
   const FLOOR_TINT = new THREE.Color(1.0, 0.72, 0.46);
   const wc = new THREE.Vector3((wo.x0 + wo.x1) / 2, (wo.sill + wo.top) / 2, D);
   const wwc = new THREE.Vector3(-W, (HUT.westWindow.sill + HUT.westWindow.top) / 2, (HUT.westWindow.z0 + HUT.westWindow.z1) / 2);
@@ -754,8 +843,17 @@ transformed.y += 0.02 * fr * uWind * gust;`);
   return {
     group: root,
     lamp: deskLight,
+    // the lamp whose light also spills outside round the hut (toon.js outdoorLights)
+    spillLight: stringLight,
     setPhotos,
     setAlbums: albumShelf.setAlbums,
+    stageFold,
+    startFold,
+    skipFold: () => endFold(true),
+    get foldActive() { return fold.active; },
+    get foldStaged() { return !!fold.stage && !fold.active; },
+    // world position of the photo board's centre (to know when it is in view)
+    photoWallCenter: (out = new THREE.Vector3()) => photoGroup.getWorldPosition(out),
     pickAlbum: albumShelf.pick,
     hoverAlbum: albumShelf.hover,
     photoSlots: SLOTS.length,
@@ -768,6 +866,7 @@ transformed.y += 0.02 * fr * uWind * gust;`);
     update(dt, t, { skyColor, skyLevel, sun, lampOn, doorOpen, wind, near = true, date = null, viewPx = 1600, fov = 66 }) {
       // lamps fade on/off gently, but the very first frame starts as it should be (no dark room on arrival)
       if (firstUpdate) { lampLevel = lampOn ? 1 : 0; firstUpdate = false; }
+      updateFold(dt);
       lampLevel += ((lampOn ? 1 : 0) - lampLevel) * Math.min(1, dt * 2);
       const L = lampLevel;
       bedLight.intensity = 6.5 * L;

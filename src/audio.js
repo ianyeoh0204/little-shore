@@ -115,6 +115,38 @@ export class Ambience {
     if (this.ctx) this.master.gain.setTargetAtTime(m ? 0 : this.level, this.ctx.currentTime, 0.3);
   }
 
+  // A soft sound for a month folding into its album: a papery rustle as the photos gather, then a gentle
+  // two-note chime as the album settles on the shelf (`landIn` seconds from now).
+  fold(landIn = 2.6) {
+    if (!this.ctx || this.muted) return;
+    const ctx = this.ctx, t = ctx.currentTime;
+    const out = ctx.createGain();
+    out.gain.value = 0.5;
+    out.connect(ctx.destination);
+    // rustle: band-passed noise, a few soft swells
+    if (!this._white) this._white = this._noise('white');
+    const n = ctx.createBufferSource();
+    n.buffer = this._white;
+    const bp = this._filter('bandpass', 2400, 0.9);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0, t);
+    for (let i = 0; i < 4; i++) { g.gain.linearRampToValueAtTime(0.05 + 0.02 * (i % 2), t + 0.12 + i * 0.28); g.gain.linearRampToValueAtTime(0.012, t + 0.26 + i * 0.28); }
+    g.gain.linearRampToValueAtTime(0, t + 1.5);
+    n.connect(bp).connect(g).connect(out);
+    n.start(t, Math.random() * 2, 1.6);
+    // chime: two soft sine bells, a fifth apart
+    for (const [f, dt] of [[880, 0], [1318.5, 0.14]]) {
+      const o = ctx.createOscillator(), og = ctx.createGain();
+      o.type = 'sine'; o.frequency.value = f;
+      og.gain.setValueAtTime(0, t + landIn + dt);
+      og.gain.linearRampToValueAtTime(0.07, t + landIn + dt + 0.015);
+      og.gain.exponentialRampToValueAtTime(0.0005, t + landIn + dt + 1.6);
+      o.connect(og).connect(out);
+      o.start(t + landIn + dt); o.stop(t + landIn + dt + 1.7);
+    }
+    setTimeout(() => out.disconnect(), (landIn + 2.5) * 1000);
+  }
+
   // Pause everything when the app goes to the background.
   setPaused(p) {
     if (!this.ctx) return;

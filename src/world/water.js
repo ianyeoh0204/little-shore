@@ -166,10 +166,55 @@ void main() {
   // reflect the sky as deep as it is shown (the capture is unsaturated)
   refl = max(mix(vec3(dot(refl, vec3(0.2126, 0.7152, 0.0722))), refl, 1.35), 0.0);
 
-  // Sun (or moon) glint: tight core + soft sheen.
+  // ---- Sun on the water ----
+  // Low sun (golden hour, sunset): the classic broken glitter road, a tight rippled reflection core.
+  // Higher sun (late morning … afternoon): no mirror core — on the calm lagoon it read as a white smear —
+  // but a glitter path of crisp, short-lived sparkles whose density follows the sun's reflection lobe,
+  // over a soft warm sheen that stays well below white.
+  float sunOn = uSpecVis * step(0.0, uSunDir.y + 0.02);
+  float highSun = smoothstep(0.13, 0.32, uSunDir.y);
   vec3 H = normalize(uSunDir + V);
   float NdH = max(dot(N, H), 0.0);
-  vec3 spec = uSunColor * (pow(NdH, 1400.0) * 90.0 + pow(NdH, 160.0) * 1.2) * uSpecVis * step(0.0, uSunDir.y + 0.02);
+  vec3 spec = uSunColor * (pow(NdH, 1400.0) * 90.0 + pow(NdH, 160.0) * 1.2) * (1.0 - highSun) * sunOn;
+  {
+    // reflection lobe of the swell-scale surface: facets tilted up to ~0.13 rad catch the sun
+    vec3 Nm = normalize(vec3(-vGrad.x - s.x * 0.05, 1.0, -vGrad.y - s.y * 0.05));
+    float ch = max(dot(Nm, H), 1e-3);
+    float t2 = (1.0 - ch * ch) / (ch * ch);
+    float lobe = exp(-t2 / 0.017);
+    float lobeWide = exp(-t2 / 0.09);
+    vec3 sunW = uSunColor * vec3(1.0, 0.86, 0.66);
+    spec += sunW * (lobe * 0.1 + lobeWide * 0.03) * highSun * sunOn;
+    // crisp glitter: fine cells near you, coarser ones further out; each cell may hold a short-lived sparkle
+    float shallowOk = smoothstep(0.08, 0.45, depth);
+    // sparkles are drawn round on screen: squash the cell coordinate along the view direction by the grazing angle
+    vec2 vh = normalize(V.xz + 1e-5);
+    float graze = clamp(V.y, 0.06, 1.0);
+    for (int L = 0; L < 2; L++) {
+      float cs = L == 0 ? 4.5 : 1.3;
+      vec2 gp = vWPos.xz * cs + vec2(0.31, -0.19) * uTime * 0.25 * cs;
+      vec2 cell = floor(gp);
+      float r1 = lsHash12(cell + float(L) * 17.0);
+      float rate = 0.9 + r1 * 1.6;
+      float ph = uTime * rate + r1 * 9.0;
+      float slot = floor(ph);
+      float r2 = lsHash12(cell + slot * 1.37 + 5.3);
+      vec2 jit = vec2(lsHash12(cell + slot * 0.71 + 2.1), lsHash12(cell - slot * 0.53 + 8.4)) - 0.5;
+      vec2 f0 = fract(gp) - 0.5 - jit * 0.5;
+      vec2 f = vec2(dot(f0, vec2(-vh.y, vh.x)), dot(f0, vh) * graze);
+      float d = length(f);
+      float rr = (L == 0 ? min(0.1, 0.015 * dist) : min(0.085, 0.0045 * dist)) * clamp(graze * 3.0, 0.35, 1.0); // about the same few pixels at any distance
+      float aa = max(fwidth(d), 1e-4);
+      float dotv = 1.0 - smoothstep(rr - aa, rr + aa, d);
+      // a little four-point star on the coarse sparkles
+      if (L == 1) dotv = max(dotv, (1.0 - smoothstep(0.0, aa * 1.2 + 0.006, min(abs(f.x), abs(f.y)))) * (1.0 - smoothstep(0.0, 0.24, d)) * 0.7);
+      float sub = clamp(rr / aa, 0.0, 1.0); // sub-pixel sparkles fade out instead of flickering
+      float life = sin(3.14159 * fract(ph));
+      float on = step(r2, lobe * (L == 0 ? 0.5 : 0.42));
+      float band = L == 0 ? 1.0 - smoothstep(12.0, 28.0, dist) : smoothstep(9.0, 16.0, dist) * (1.0 - smoothstep(80.0, 160.0, dist));
+      spec += uSunColor * on * dotv * sub * life * life * band * shallowOk * 6.0 * highSun * sunOn;
+    }
+  }
   // stylised sparkles: little twinkling stars of light scattered over the sun's (or moon's) path on the sea
   {
     vec2 cell = floor(vWPos.xz * 1.1);
@@ -178,8 +223,8 @@ void main() {
     float tw = pow(max(0.0, sin(uTime * (2.0 + r * 3.0) + r * 60.0)), 12.0);
     float pt = 1.0 - smoothstep(0.0, 0.12, length(f));
     float path = pow(max(dot(normalize(vec3(vGrad.x * -1.0, 1.0, -vGrad.y)), H), 0.0), 40.0);
-    float spark = step(0.86, r) * tw * pt * path * fade * smoothstep(0.3, 1.5, depth) * uSparkle;
-    spec += uSunColor * spark * 6.0 * uSpecVis * step(0.0, uSunDir.y + 0.02);
+    float spark = step(0.86, r) * tw * pt * path * fade * smoothstep(0.3, 1.5, depth) * uSparkle * (1.0 - highSun);
+    spec += uSunColor * spark * 6.0 * sunOn;
     // a wider scatter of brighter, star-shaped glints that read across the lagoon (anime sea sparkle)
     vec2 sq = vWPos.xz * 0.55 + vec2(uTime * 0.05, -uTime * 0.035);
     vec2 sc = floor(sq);
@@ -188,7 +233,7 @@ void main() {
     float star = max(1.0 - smoothstep(0.0, 0.05, length(sf)), (1.0 - smoothstep(0.0, 0.012, min(abs(sf.x), abs(sf.y)))) * (1.0 - smoothstep(0.0, 0.2, length(sf))));
     float tw2 = pow(max(0.0, sin(uTime * (1.3 + sr * 2.0) + sr * 40.0)), 10.0);
     float wide = pow(max(dot(normalize(vec3(-vGrad.x, 1.0, -vGrad.y)), H), 0.0), 7.0);
-    spec += uSunColor * step(0.9, sr) * star * tw2 * wide * fade * smoothstep(0.5, 2.0, depth) * uSparkle * 2.2 * uSpecVis * step(0.0, uSunDir.y + 0.02);
+    spec += uSunColor * step(0.9, sr) * star * tw2 * wide * fade * smoothstep(0.5, 2.0, depth) * uSparkle * mix(2.2, 1.2, highSun) * sunOn;
   }
   // the moon's path: a broad, glittering road of light toward the moon when it is up
   if (uMoonColor.r + uMoonColor.g + uMoonColor.b > 0.001) {

@@ -79,6 +79,8 @@ function sample(x, z) {
 }
 
 export function heightAt(x, z) { return sample(x, z).h; }
+// 0..1: how much of the dark coral/rock reef patch is here (lagoon floor)
+export function reefAt(x, z) { return sample(x, z).reef; }
 
 export function normalAt(x, z, e = 0.3, out = new THREE.Vector3()) {
   const hx = heightAt(x + e, z) - heightAt(x - e, z);
@@ -186,6 +188,9 @@ varying vec3 vWN;
 uniform float uTime, uCaustic, uWet;
 uniform vec2 uFoot[4]; // a trail of footprints: steps → beach → pier
 float lsFootprints(vec2 p) {
+  // (cheap early-out: most of the island is nowhere near the trail)
+  vec2 lo = min(min(uFoot[0], uFoot[1]), min(uFoot[2], uFoot[3])) - 0.4, hi = max(max(uFoot[0], uFoot[1]), max(uFoot[2], uFoot[3])) + 0.4;
+  if (any(lessThan(p, lo)) || any(greaterThan(p, hi))) return 0.0;
   float m = 0.0;
   float acc = 0.0;
   for (int i = 0; i < 3; i++) {
@@ -238,7 +243,7 @@ float above = smoothstep(-0.12, 0.02, h);
 float wetMask = above * (1.0 - smoothstep(0.18, 0.42 + 0.12 * n2, h));
 wetMask = max(wetMask, uWet * above);
 col = mix(col, wetSand, wetMask);
-float foot = lsFootprints(wp.xz) * above * smoothstep(0.15, 0.4, h);
+float foot = h > 0.15 ? lsFootprints(wp.xz) * above * smoothstep(0.15, 0.4, h) : 0.0;
 col *= 1.0 - 0.28 * foot;
 col = mix(col, seaSand, 1.0 - above);
 col = mix(col, reefC, vMask.x);
@@ -253,8 +258,9 @@ col = mix(col, rockC, clamp(rockMask, 0.0, 1.0));
 diffuseColor.rgb *= col;
 `)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
-{
-  // sand micro-relief: wind ripples + grain (world-space gradient → view space)
+float lsCamD = length(vWPos - cameraPosition);
+if (lsCamD < 34.0) {
+  // sand micro-relief: wind ripples + grain (world-space gradient → view space); fades out with distance
   vec2 q = vWPos.xz;
   float e = 0.03;
   // long, low wind ripples across the beach + fine grain
@@ -264,7 +270,7 @@ diffuseColor.rgb *= col;
   float rz = lsNoise(rq + vec2(e * 0.6, e * 7.5)) * 0.55 + lsNoise((q + vec2(0.0, e)) * 9.0) * 0.45;
   vec2 grad = vec2(rx - r0, rz - r0) / e;
   float sandAmt = (1.0 - g) * (1.0 - rockMask) * (1.0 - vMask.x);
-  float k = 0.022 * sandAmt * mix(1.0, 0.5, wetMask);
+  float k = 0.022 * sandAmt * mix(1.0, 0.5, wetMask) * (1.0 - smoothstep(22.0, 34.0, lsCamD));
   normal = normalize(normal - (viewMatrix * vec4(grad.x, 0.0, grad.y, 0.0)).xyz * k);
 }`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
@@ -289,5 +295,5 @@ if (depthW > 0.0) {
   mesh.castShadow = false; // the island is low; skipping it keeps the shadow pass cheap
   mesh.name = 'terrain';
 
-  return { mesh, heightTex, extent: TERRAIN_EXTENT, heightAt, normalAt, seaLevel: SEA_LEVEL };
+  return { mesh, heightTex, extent: TERRAIN_EXTENT, heightAt, normalAt, reefAt, seaLevel: SEA_LEVEL };
 }
